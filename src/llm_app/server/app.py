@@ -377,7 +377,7 @@ async def chat_stream_generator(
                 yield encode_event('token', {'content': content_chunk})
     except ExternalServiceError as exc:
         request_id = get_request_id()
-        upstream_status = (exc.details or {}).get('upstream_status')
+        upstream_status = (exc.details or {}).get('upstream_status','')
         upstream_body = (exc.internal_details or {}).get('upstream_body', '')
         logger.error(
             'LLM 流式对话失败, session_id=%s, upstream_status=%s, upstream_body=%s',

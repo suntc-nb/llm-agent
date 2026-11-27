@@ -1,0 +1,156 @@
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from unittest.mock import Mock, patch
+
+import httpx
+import pytest
+from sqlalchemy.orm import Session
+
+from llm_app.core.context import get_request_id, reset_request_id, set_request_id
+from llm_app.core.exceptions import ExternalServiceError
+from llm_app.server import app as app_module
+from llm_app.server.app import chat_stream_generator
+
+
+class FakeMemory:
+    def __init__(self) -> None:
+        self.messages = [{'role': 'user', 'content': 'hello'}]
+        self.added: list[tuple[str, str]] = []
+
+    def get_messages(self) -> list[dict[str, str]]:
+        return self.messages
+
+    def add_message(self, role: str, content: str) -> None:
+        self.added.append((role, content))
+
+
+def decode_events(chunks: list[str]) -> list[tuple[str, dict]]:
+    """把SSE文本解码成[(event_name,data),...]
+
+    Args:
+        chunks (list[str]): 分块推送的event信息
+
+    Returns:
+        list[tuple[str,dict]]: 解码后的消息
+    """
+    events: list[tuple[str, dict]] = []
+    for chunk in chunks:
+        name = 'message'
+        data = None
+        for line in chunk.strip().splitlines():
+            if line.startswith('event:'):
+                name = line.removeprefix('event:').strip()
+            elif line.startswith('data:'):
+                data = json.loads(line.removeprefix('data:').strip())
+
+        if data is not None:
+            events.append((name, data))
+    return events
+
+
+class NormalLlm:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def astream_chat(self, client, messages) -> AsyncIterator[str]:
+        yield 'data: {"choices":[{"delta":{"content":"h"}}]}'
+        yield 'data: {"choices":[{"delta":{"content":"e"}}]}'
+        yield 'data: {"choices":[{"delta":{"content":"l"}}]}'
+        yield 'data: {"choices":[{"delta":{"content":"l"}}]}'
+        yield 'data: {"choices":[{"delta":{"content":"o"}}]}'
+        yield 'data: [DONE]'
+
+
+class FailingLlm:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def astream_chat(self, client, messages) -> AsyncIterator[str]:
+        yield 'data: {"choices":[{"delta":{"content":"部分"}}]}'
+        raise ExternalServiceError(
+            '上游超时',
+            details={'upstream_status': 504},
+            internal_details={'upstream_body': 'SUPER_SECRET'},
+        )
+
+
+async def test_normal_stream_yields_tokens_and_done(monkeypatch) -> None:
+    # TODO:
+    # 1. monkeypatch app_module.get_settings -> lambda: object()
+    # 2. monkeypatch app_module.CommonLlmApi -> NormalLlm
+    # 3. monkeypatch app_module._save_assistant_message -> 记录调用并返回 True
+    # 4. 构造 FakeMemory，消费完生成器
+    # 5. 断言事件序列 == [('token',{'content':'你'}), ('token',{'content':'好'}), ('done',{})]
+    # 6. 断言保存内容为 'hello'，memory.added 含 ('assistant','hello')
+
+    saved: list[str] = []
+
+    def fake_save(db, session_id, content) -> bool:
+        saved.append(content)
+        return True
+
+    monkeypatch.setattr(app_module, 'get_settings', lambda: object(), raising=True)
+    monkeypatch.setattr(app_module, 'CommonLlmApi', NormalLlm)
+    monkeypatch.setattr(app_module, '_save_assistant_message', fake_save)
+
+    memory = FakeMemory()
+    gen = chat_stream_generator(
+        client=Mock(spec=httpx.AsyncClient),
+        session_id='test-01',
+        db=Mock(spec=Session),
+        memory=memory,  # pyright: ignore[reportArgumentType]
+    )
+    chunks = [chunk async for chunk in gen]
+
+    events = decode_events(chunks=chunks)
+    # print(events)
+    print(memory.messages)
+    assert events == [
+        ('token', {'content': 'h'}),
+        ('token', {'content': 'e'}),
+        ('token', {'content': 'l'}),
+        ('token', {'content': 'l'}),
+        ('token', {'content': 'o'}),
+        ('done', {}),
+    ]
+    assert saved == ['hello']
+    assert memory.added == [('assistant', 'hello')]
+
+
+async def test_upstream_error_emits_app_err_then_done(
+    monkeypatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # TODO:
+    # 1. 套上 set_request_id('rid-sse')，结束时 reset
+    # 2. monkeypatch 假 LLM 和假保存
+    # 3. 收集 chunks 并解码
+    # 4. 断言事件名为 token -> app_err -> done
+    # 5. app_err 的 data 有友好 error 文案和 request_id='rid-sse'
+    # 6. 'SUPER_SECRET' 不在 ''.join(chunks) 里（内部细节只进日志）
+    # 7. caplog 里有一条 ERROR，error_code='LLM_STREAM_FAILED'，
+    #    且 upstream_body='SUPER_SECRET'
+
+    token = set_request_id('rid-test-failed-001')
+
+    # Mock 保存函数：return_value=True 模拟保存成功
+    mock_save = Mock(return_value=True)
+    # mock 配置返回哑对象
+    mock_settings = Mock()
+
+    with (
+        patch.object(app_module, 'get_settings', return_value=mock_settings),
+        patch.object(app_module, 'CommonLlmApi', NormalLlm),
+        patch.object(app_module, '_save_assistant_message', mock_save),
+    ):
+        memory = FakeMemory()
+        gen = chat_stream_generator(
+            client=Mock(spec=httpx.AsyncClient),
+            session_id='test-01',
+            db=Mock(spec=Session),
+            memory=memory,  # pyright: ignore[reportArgumentType]
+        )
+        chunks = [chunk async for chunk in gen]
+
+        events = decode_events(chunks=chunks)
