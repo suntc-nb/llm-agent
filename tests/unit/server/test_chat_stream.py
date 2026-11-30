@@ -63,19 +63,6 @@ class NormalLlm:
         yield 'data: [DONE]'
 
 
-class FailingLlm:
-    def __init__(self, *args, **kwargs) -> None:
-        pass
-
-    async def astream_chat(self, client, messages) -> AsyncIterator[str]:
-        yield 'data: {"choices":[{"delta":{"content":"部分"}}]}'
-        raise ExternalServiceError(
-            '上游超时',
-            details={'upstream_status': 504},
-            internal_details={'upstream_body': 'SUPER_SECRET'},
-        )
-
-
 async def test_normal_stream_yields_tokens_and_done(monkeypatch) -> None:
     # TODO:
     # 1. monkeypatch app_module.get_settings -> lambda: object()
@@ -106,7 +93,7 @@ async def test_normal_stream_yields_tokens_and_done(monkeypatch) -> None:
 
     events = decode_events(chunks=chunks)
     # print(events)
-    print(memory.messages)
+    # print(memory.messages)
     assert events == [
         ('token', {'content': 'h'}),
         ('token', {'content': 'e'}),
@@ -117,6 +104,19 @@ async def test_normal_stream_yields_tokens_and_done(monkeypatch) -> None:
     ]
     assert saved == ['hello']
     assert memory.added == [('assistant', 'hello')]
+
+
+class FailingLlm:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def astream_chat(self, client, messages) -> AsyncIterator[str]:
+        yield 'data: {"choices":[{"delta":{"content":"部分"}}]}'
+        raise ExternalServiceError(
+            '上游超时',
+            details={'upstream_status': 504},
+            internal_details={'upstream_body': 'SUPER_SECRET_TEST'},
+        )
 
 
 async def test_upstream_error_emits_app_err_then_done(
@@ -132,7 +132,7 @@ async def test_upstream_error_emits_app_err_then_done(
     # 7. caplog 里有一条 ERROR，error_code='LLM_STREAM_FAILED'，
     #    且 upstream_body='SUPER_SECRET'
 
-    token = set_request_id('rid-test-failed-001')
+    rid_token = set_request_id('rid-test-failed-001')
 
     # Mock 保存函数：return_value=True 模拟保存成功
     mock_save = Mock(return_value=True)
@@ -141,16 +141,46 @@ async def test_upstream_error_emits_app_err_then_done(
 
     with (
         patch.object(app_module, 'get_settings', return_value=mock_settings),
-        patch.object(app_module, 'CommonLlmApi', NormalLlm),
+        patch.object(app_module, 'CommonLlmApi', FailingLlm),
         patch.object(app_module, '_save_assistant_message', mock_save),
+        caplog.at_level(logging.ERROR, logger='llm_app.server.app'),
     ):
         memory = FakeMemory()
-        gen = chat_stream_generator(
-            client=Mock(spec=httpx.AsyncClient),
-            session_id='test-01',
-            db=Mock(spec=Session),
-            memory=memory,  # pyright: ignore[reportArgumentType]
-        )
-        chunks = [chunk async for chunk in gen]
+        try:
+            gen = chat_stream_generator(
+                client=Mock(spec=httpx.AsyncClient),
+                session_id='test-01',
+                db=Mock(spec=Session),
+                memory=memory,  # pyright: ignore[reportArgumentType]
+            )
+            chunks = [chunk async for chunk in gen]
+        finally:
+            reset_request_id(rid_token)
 
         events = decode_events(chunks=chunks)
+        records = [
+            r
+            for r in caplog.records
+            if r.name == 'llm_app.server.app' and r.levelno == logging.ERROR
+        ]
+        # print(events, records[0].getMessage())
+
+        # events_set = {k[0] for k in events}
+        # assert events_set == {'token', 'app_err', 'done'}
+        event_app_err = next((k[1] for k in events if k[0] == 'app_err'), {})
+
+        assert [name for name, _ in events] == ['token', 'app_err', 'done']
+        assert event_app_err['error'] == 'LLM 服务暂时不可用，请稍后重试'
+        assert event_app_err['request_id'] == 'rid-test-failed-001'
+
+        assert 'SUPER_SECRET' not in ''.join(chunks)
+
+        mock_save.assert_called_once()
+        saved_args = mock_save.call_args.args
+        assert saved_args[1] == 'test-01'
+        assert saved_args[2] == '部分'
+        assert memory.added == [('assistant', '部分')]
+
+        assert len(records) == 1
+        assert getattr(records[0], 'error_code', None) == 'LLM_STREAM_FAILED'
+        assert getattr(records[0], 'upstream_body', None) == 'SUPER_SECRET_TEST'
