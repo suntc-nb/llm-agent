@@ -8,7 +8,7 @@ import httpx
 import pytest
 from sqlalchemy.orm import Session
 
-from llm_app.core.context import get_request_id, reset_request_id, set_request_id
+from llm_app.core.context import reset_request_id, set_request_id
 from llm_app.core.exceptions import ExternalServiceError
 from llm_app.server import app as app_module
 from llm_app.server.app import chat_stream_generator
@@ -184,3 +184,121 @@ async def test_upstream_error_emits_app_err_then_done(
         assert len(records) == 1
         assert getattr(records[0], 'error_code', None) == 'LLM_STREAM_FAILED'
         assert getattr(records[0], 'upstream_body', None) == 'SUPER_SECRET_TEST'
+
+
+class HangingLlm:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def astream_chat(self, client, messages) -> AsyncIterator[str]:
+        yield 'data: {"choices":[{"delta":{"content":"部分"}}]}'
+        await asyncio.sleep(3600)
+
+
+async def test_aclose_mid_stream_saves_partial_without_runtime_error(monkeypatch) -> None:
+    saved: list[str] = []
+
+    def fake_save(db, session_id, content) -> bool:
+        saved.append(content)
+        return True
+
+    # TODO: monkeypatch get_settings / CommonLlmApi / _save_assistant_message
+    monkeypatch.setattr(app_module, 'get_settings', lambda: object(), raising=True)
+    monkeypatch.setattr(app_module, 'CommonLlmApi', HangingLlm, raising=True)
+    monkeypatch.setattr(app_module, '_save_assistant_message', fake_save)
+
+    memory = FakeMemory()
+    gen = chat_stream_generator(client=Mock(), session_id='s1', db=Mock(), memory=memory)  # pyright: ignore[reportArgumentType]
+    first = await gen.__anext__()
+
+    assert 'event: token' in first
+
+    await gen.aclose()  # 关键：这里以前会抛 RuntimeError
+
+    assert saved == ['部分']
+
+
+async def test_save_failure_logs_but_still_sends_done(monkeypatch, caplog) -> None:
+    # TODO:
+    # 1. _save_assistant_message 返回 False
+    # 2. 消费完整生成器
+    # 3. 断言最后一个事件是 ('done', {})
+    # 4. 断言没有 warning 事件（finally 里不许 yield）
+    # 5. 断言 caplog 有 ASSISTANT_MESSAGE_SAVE_FAILED
+
+    rid_token = set_request_id('rid-test-failed-save')
+    mock_save = Mock(return_value=False)
+    mock_settings = Mock()
+    caplog.set_level(logging.ERROR, logger='llm_app.server.app')
+
+    with (
+        patch.object(app_module, 'get_settings', return_value=mock_settings),
+        patch.object(app_module, 'CommonLlmApi', FailingLlm),
+        patch.object(app_module, '_save_assistant_message', mock_save),
+    ):
+        try:
+            memory = FakeMemory()
+            gen = chat_stream_generator(
+                client=Mock(),
+                session_id='test-save-fail',
+                db=Mock(),
+                memory=memory,  # pyright: ignore[reportArgumentType]
+            )
+            chunks = [chunk async for chunk in gen]
+        finally:
+            reset_request_id(rid_token)
+
+        events = decode_events(chunks=chunks)
+        records = [
+            r
+            for r in caplog.records
+            if r.name == 'llm_app.server.app' and r.levelno == logging.ERROR
+        ]
+        print(records)
+        assert [name for name, _ in events] == ['token', 'app_err', 'done']
+        assert events[-1] == ('done', {})
+
+        mock_save.assert_called()
+        assert mock_save.return_value is False
+        assert mock_save.call_args.args[1:3] == ('test-save-fail', '部分')
+
+        assert memory.added == []
+
+        assert len(records) == 2
+        assert getattr(records[-1], 'error_code', None) == 'ASSISTANT_MESSAGE_SAVE_FAILED'
+
+
+class NoisyLlm:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def astream_chat(self, client, messages) -> AsyncIterator[str]:
+        yield ': heartbeat'
+        yield 'event: ping'
+        yield 'data: not-json'
+        yield 'data: {"choices":[{"delta":{"content":"好"}}]}'
+        yield 'data: [DONE]'
+
+
+async def test_invalid_lines_are_skipped(monkeypatch) -> None:
+    # TODO: 断言只有一条 token 和一条 done，且不抛异常
+    mock_settings = Mock()
+    mock_save = Mock(return_value=True)
+
+    with (
+        patch.object(app_module, 'get_settings', mock_settings),
+        patch.object(app_module, 'CommonLlmApi', NoisyLlm),
+        patch.object(app_module, '_save_assistant_message', mock_save),
+    ):
+        gen = chat_stream_generator(
+            client=Mock(),
+            session_id='test-noise-json',
+            db=Mock(),
+            memory=FakeMemory(),  # pyright: ignore[reportArgumentType]
+        )
+
+        chunks = [chunk async for chunk in gen]
+
+        events = decode_events(chunks=chunks)
+
+        assert [name for name, _ in events] == ['token', 'done']

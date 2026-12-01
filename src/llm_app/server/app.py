@@ -412,7 +412,7 @@ async def chat_stream_generator(
                 memory.add_message(role='assistant', content=assistant_content)
             else:
                 logger.error(
-                    'assistant 消息保存失败!,session_id%s',
+                    'assistant 消息保存失败!,session_id:%s',
                     session_id,
                     extra={
                         'request_id': get_request_id(),

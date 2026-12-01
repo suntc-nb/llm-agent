@@ -117,14 +117,3 @@ def setup_logging(settings: AppSettings | None = None) -> None:
     }
     logging.config.dictConfig(config=config)
     setattr(root, _CONFIGURED_FLAG, True)
-    """ token = set_request_id('test001')
-    try:
-        logger.info(
-            '日志配置生效: level=%s format=%s file=%s',
-            settings.log_level,
-            settings.log_format,
-            settings.log_file or '(console only)',
-            # extra={'request_id': get_request_id()},
-        )
-    finally:
-        reset_request_id(token) """
