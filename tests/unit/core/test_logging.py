@@ -1,8 +1,10 @@
 import json
 import logging
-import sys
+import logging.config
 
+# import sys
 import pytest
+from rich.console import Console
 
 from llm_app.core import logging as logging_module
 from llm_app.core.context import reset_request_id, set_request_id
@@ -51,9 +53,16 @@ def test_json_formatter_includes_exception() -> None:
         pytest.fail('预期抛出 ZeroDivisionError，但没有抛出')"""
 
     with pytest.raises(ZeroDivisionError) as exc:
-        1 / 0
+        _ = 1 / 0
 
     record = make_record(exc_info=(exc.type, exc.value, exc.tb))
+
+    # 使用sys的Tracback
+    """ try:
+        1 / 0
+    except ZeroDivisionError:
+        record = make_record(exc_info=sys.exc_info()) """
+
     payload = json.loads(JsonFormatter().format(record))
 
     assert 'exception' in payload
@@ -80,3 +89,141 @@ def test_json_formatter_merges_extra_and_skips_reserved() -> None:
     assert all(k not in payload for k, _ in logging.LogRecord.__dict__.items())
 
     assert payload.get('obj') is not None
+
+
+# RequestIdFilter 的两条路径
+
+
+def test_filter_injects_request_id_from_context() -> None:
+    token = set_request_id('rid-ctx-test-001')
+    try:
+        record = make_record()
+        assert RequestIdFilter().filter(record) is True
+        assert record.request_id == 'rid-ctx-test-001'  # pyright: ignore[reportAttributeAccessIssue]
+    finally:
+        reset_request_id(token)
+
+
+def test_filter_does_not_overwrite_explicit_request_id() -> None:
+    token = set_request_id('rid-ctx-test-002')
+    try:
+        record = make_record(request_id='explicit')
+        RequestIdFilter().filter(record)
+        assert record.request_id == 'explicit'  # pyright: ignore[reportAttributeAccessIssue] # 保护兜底处理器显式传入的值
+    finally:
+        reset_request_id(token)
+
+
+# setup_logging 的配置结构
+
+
+@pytest.fixture
+def captured_config(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    configs: list[dict] = []
+    monkeypatch.setattr(logging.config, 'dictConfig', lambda config: configs.append(config))
+    return configs
+
+
+@pytest.fixture(autouse=True)
+def reset_configured_flag():
+    root = logging.getLogger()
+    if hasattr(root, logging_module._CONFIGURED_FLAG):
+        delattr(root, logging_module._CONFIGURED_FLAG)
+    yield
+    if hasattr(root, logging_module._CONFIGURED_FLAG):
+        delattr(root, logging_module._CONFIGURED_FLAG)
+
+
+# 测试 4：只有控制台
+
+
+def test_setup_logging_console_only(captured_config) -> None:
+    settings = logging_module.AppSettings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        log_level='DEBUG',
+        log_format='text',
+        log_file='',
+    )
+    setup_logging(settings)
+    config = captured_config[0]
+
+    # TODO: version=1 / disable_existing_loggers=False
+    # TODO: root.level='DEBUG'，handlers=['console']
+    # TODO: console.formatter='text'，filters=['request_id']
+    # TODO: 'file' 不在 handlers 里
+    # TODO: uvicorn.access 的 level 是 'WARNING'
+    # TODO: text formatter 的 format 包含 '%(request_id)s'
+
+    # print(config)
+
+    assert config.get('version', '') == 1
+    # 先确认 key 存在，再确认值是 False
+    assert 'disable_existing_loggers' in config
+    assert config['disable_existing_loggers'] is False
+    assert config['root']['level'] == 'DEBUG'
+    assert config['root']['handlers'] == ['console']
+    assert config['handlers']['console']['formatter'] == 'text'
+    assert config['handlers']['console']['filters'] == ['request_id']
+    assert 'file' not in config['handlers']
+    assert config['loggers']['uvicorn.access']['level'] == 'WARNING'
+    assert '%(request_id)s' in config['formatters']['text']['format']
+
+
+# 测试 5：文件轮转 + 自动建目录
+
+
+@pytest.fixture
+def console() -> Console:
+    return Console()
+
+
+def test_setup_logging_file_handler(captured_config, tmp_path, console: Console) -> None:
+    log_path = tmp_path / 'nested' / 'app.log'
+    settings = logging_module.AppSettings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        log_level='INFO',
+        log_format='json',
+        log_file=str(log_path),
+        log_max_bytes=1234,
+        log_backup_count=2,
+    )
+    setup_logging(settings)
+    config = captured_config[0]
+    console.print(config)
+    # TODO: log_path.parent 目录已创建
+    # TODO: file handler class / filename / maxBytes / backupCount / formatter='json'
+    # TODO: root.handlers == ['console', 'file']
+
+    assert log_path.parent.is_dir()
+    # assert log_path.exists()
+    assert config['handlers']['file']['class'] == 'logging.handlers.RotatingFileHandler'
+    assert config['handlers']['file']['filename'] == str(log_path)
+    assert config['handlers']['file']['maxBytes'] == 1234
+    assert config['handlers']['file']['backupCount'] == 2
+    assert config['handlers']['file']['formatter'] == 'json'
+
+
+# 测试 6：相对路径按项目根目录解析
+
+
+def test_relative_log_file_resolves_against_root(
+    captured_config, monkeypatch: pytest.MonkeyPatch, tmp_path, console
+) -> None:
+    monkeypatch.setattr(logging_module, 'ROOT_DIR', tmp_path)
+    settings = logging_module.AppSettings(_env_file=None, log_file='logs/app.log')  # pyright: ignore[reportCallIssue]
+    setup_logging(settings)
+    config = captured_config[0]
+
+    # console.print(config)
+
+    # TODO: filename == str(tmp_path / 'logs' / 'app.log')
+    assert config['handlers']['file']['filename'] == str(tmp_path / 'logs' / 'app.log')
+
+
+def test_setup_logging_is_idempotent(captured_config) -> None:
+    settings = logging_module.AppSettings(_env_file=None, log_file='')
+    setup_logging(settings)
+    setup_logging(settings)
+
+    # TODO: len(captured_config) == 1
+    assert len(captured_config) == 1
