@@ -49,8 +49,8 @@ Thumbs.db
 secrets.json
 
 # Jupyter Notebook
-#.ipynb_checkpoints/
-#*.ipynb
+.ipynb_checkpoints/
+*.ipynb
 
 # LangChain / OpenAI 缓存
 .langchain_cache/
@@ -60,8 +60,13 @@ vector_store/
 # ruff缓存
 .ruff_cache
 
+# pytest 覆盖率报告文件
+.coverage
+
 # 其他忽略文件
 data/
 # 本地规划与 AI 协作记录（不随仓库发布）
 .planning/
 .claude/
+
+

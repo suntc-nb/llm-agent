@@ -221,7 +221,7 @@ def test_relative_log_file_resolves_against_root(
 
 
 def test_setup_logging_is_idempotent(captured_config) -> None:
-    settings = logging_module.AppSettings(_env_file=None, log_file='')
+    settings = logging_module.AppSettings(_env_file=None, log_file='') # pyright: ignore[reportCallIssue]
     setup_logging(settings)
     setup_logging(settings)
 
