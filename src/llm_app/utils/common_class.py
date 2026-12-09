@@ -56,7 +56,7 @@ class CommonLlmApi:
             'stream': stream,
         }
 
-    def chat(self, messages: list[dict[str, str]]):
+    """ def chat(self, messages: list[dict[str, str]]):
         headers = {
             'Authorization': f'Bearer {self.llmconfig.api_key.get_secret_value()}',
             'Content-Type': 'application/json',
@@ -83,7 +83,7 @@ class CommonLlmApi:
             detail = results.text[:300]
             results.close()
             raise requests.HTTPError(f'{exc} | body: {detail}', response=results) from exc
-        return results
+        return results """
 
     async def astream_chat(
         self, client: httpx.AsyncClient, messages: list[dict[str, str]]
@@ -102,13 +102,6 @@ class CommonLlmApi:
                     err_body = await resp.aread()
                     body_text = err_body.decode('utf-8', errors='replace')
                     safe_body = body_text.replace('\n', ' ').replace('\r', ' ')[:500]
-
-                    # 上游原始响应只进内部日志，不能放进异常 message 返回给客户端
-                    """ logger.error(
-                        '上游 LLM 返回 HTTP %s: %s',
-                        resp.status_code,
-                        body_text[:500],
-                    ) """
                     raise ExternalServiceError(
                         '上游服务返回错误',
                         details={'upstream_status': resp.status_code},

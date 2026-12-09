@@ -4,32 +4,35 @@ __pycache__/
 *$py.class
 *.so
 .Python
-build/
+/build/
 develop-eggs/
 dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
+/lib/
+/lib64/
+/parts/
+/sdist/
+/var/
 *.egg-info/
 .installed.cfg
 *.egg
 
 # 虚拟环境
-venv/
+.venv/
 env/
 ENV/
 .env
-.venv
 env.bak/
 venv.bak/
 
 # IDE 编辑器缓存
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
 .idea/
 *.swp
 *.swo
@@ -43,9 +46,8 @@ Thumbs.db
 .cache/
 
 # 密钥、环境变量（关键！防止上传API Key）
-.env
-.env.local
-.env.production
+.env.*
+!.env.example
 secrets.json
 
 # Jupyter Notebook
@@ -57,14 +59,41 @@ secrets.json
 chroma_db/
 vector_store/
 
-# ruff缓存
-.ruff_cache
+# ===== 静态检查缓存 =====
+.ruff_cache/
+.mypy_cache/
 
-# pytest 覆盖率报告文件
+# ===== 覆盖率与测试产物 =====
 .coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.pytest_cache/
+.hypothesis/
+.tox/
+.nox/
+
+# ===== 证书与凭证（防泄露重点）=====
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+credentials.json
+service-account*.json
+
+# ===== 本地数据库（防御性，data/ 已覆盖）=====
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
 
 # 其他忽略文件
-data/
+/data/*
+!/data/.gitkeep
+
 # 本地规划与 AI 协作记录（不随仓库发布）
 .planning/
 .claude/

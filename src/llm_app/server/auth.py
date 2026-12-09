@@ -15,7 +15,7 @@ _ = load_dotenv(find_dotenv())
 
 
 class JwtConfigInfo(BaseModel):
-    secert_key: str = Field(description='加密密钥')
+    secret_key: str = Field(description='加密密钥')
     algorithm: str = Field(description='加密算法')
     token_expire_time: int = Field(description='令牌有效时间,单位:分钟')
 
@@ -29,7 +29,7 @@ JWT_ALGORITHM = os.getenv('ALGORITHM', '')
 JWT_TOKEN_EXPIRE_TIME = os.getenv('TOKEN_EXPIRE_TIME', '')
 
 jwt_config_info = JwtConfigInfo(
-    secert_key=JWT_SECRET_KEY,
+    secret_key=JWT_SECRET_KEY,
     algorithm=JWT_ALGORITHM,
     token_expire_time=int(JWT_TOKEN_EXPIRE_TIME),
 )
@@ -71,7 +71,7 @@ def create_access_token(userinfo: dict, expire_delta: timedelta | None = None) -
     )
     encode_content.update({'exp': expire_time})
     return jwt.encode(
-        payload=encode_content, key=jwt_config_info.secert_key, algorithm=jwt_config_info.algorithm
+        payload=encode_content, key=jwt_config_info.secret_key, algorithm=jwt_config_info.algorithm
     )
 
 
@@ -88,7 +88,7 @@ def get_current_user(
     try:
         payload = jwt.decode(
             credentials.credentials,
-            jwt_config_info.secert_key,
+            jwt_config_info.secret_key,
             algorithms=[jwt_config_info.algorithm],
         )
 
