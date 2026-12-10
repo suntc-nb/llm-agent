@@ -45,6 +45,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "detect-secrets>=1.5.0",
+    "pre-commit>=4.7.0",
     "pyright>=1.1.414",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
@@ -136,4 +138,4 @@ branch = true
 
 [tool.coverage.report]
 show_missing = true
-# fail_under = 80  # 先注释，测试补齐后再启用
+fail_under = 80  # 先注释，测试补齐后再启用

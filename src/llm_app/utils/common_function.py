@@ -1,3 +1,4 @@
+import logging
 from collections import deque
 from functools import lru_cache
 from typing import TYPE_CHECKING, Literal
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
 __all__ = ['DEFAULT_TOKENIZER_MODEL', 'TokenSlidingChatMemory', 'warm_up_tokenizer']
 
 DEFAULT_TOKENIZER_MODEL = 'BAAI/bge-m3'
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=4)
@@ -60,7 +62,7 @@ class TokenSlidingChatMemory:
         max_total_tokens: int,
         model_name: str = DEFAULT_TOKENIZER_MODEL,
         system_prompt: str | None = None,
-    ):
+    ) -> None:
         self.max_total_tokens = max_total_tokens
         self.model_name = model_name
         self.enc = _load_tokenizer(model_name)
@@ -98,19 +100,23 @@ class TokenSlidingChatMemory:
             total += item.token_count
         return total
 
-    def add_message(self, role: str, content: str):
+    def add_message(self, role: str, content: str) -> None:
         """新增对话消息，自动触发滑动裁剪，淘汰最旧消息"""
         if role == 'system':
             raise ValueError('系统提示词请在初始化时设置，不支持add_message添加system')
 
         msg_token = self._count_text_token(content)
-        new_item = MessageItem(role=role, content=content, token_count=msg_token) # type: ignore
+        new_item = MessageItem(role=role, content=content, token_count=msg_token)  # type: ignore
         self.history.append(new_item)
 
         # 滑动窗口裁剪：总token超标，持续弹出最左侧（最早）消息
         while self.current_total_tokens > self.max_total_tokens and len(self.history) > 0:
             removed = self.history.popleft()
-            print(f'[窗口裁剪] 丢弃历史消息 | role:{removed.role}, token:{removed.token_count}')
+            logger.debug(
+                '窗口裁剪: 丢弃历史消息 role=%s token=%s',
+                removed.role,
+                removed.token_count,
+            )
 
     def get_messages(self) -> list[dict[str, str]]:
         """输出可直接传给OpenAI ChatCompletion的messages列表"""
@@ -121,6 +127,6 @@ class TokenSlidingChatMemory:
             out.append(item.model_dump(include={'role', 'content'}))
         return out
 
-    def clear_history(self):
+    def clear_history(self) -> None:
         """清空对话历史，保留系统提示词"""
         self.history.clear()
