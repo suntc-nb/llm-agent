@@ -11,7 +11,7 @@ _SENSITIVE_KEY = re.compile(
     r'phone|mobile|id[_-]?card)'
 )
 
-_BEARER = re.compile(r'(?i:(?<![a-zA-Z\-._])bearer\s+)[A-Za-z0-9\-._~+/]+=*')
+_BEARER = re.compile(r'(?i:(?<![a-z\-._])(?P<prefix>bearer\s+))[A-Za-z0-9\-._~+/]+=*')
 _KEY_VALUE = re.compile(
     r'(?i)(?<![A-Za-z0-9])'
     r'(?P<q1>["\']?)'
@@ -46,7 +46,7 @@ def redact_text(text: str) -> str:
         脱敏后的文本。函数幂等，重复调用结果不变。
     """
     text = _KEY_VALUE.sub(_mask_key_value, text)
-    text = _BEARER.sub(rf'\g<1>{MASK}', text)
+    text = _BEARER.sub(rf'\g<prefix>{MASK}', text)
     text = _ID_CARD.sub(MASK, text)
     text = _PHONE.sub(r'\g<1>****\g<2>', text)
     return text
