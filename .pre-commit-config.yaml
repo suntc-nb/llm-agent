@@ -1,0 +1,86 @@
+# 全局 pre-commit 配置
+default_install_hook_types:
+  - pre-commit   # 提交前钩子
+  - pre-push     # 推送前钩子
+  - commit-msg   # 提交信息钩子
+default_stages: [pre-commit] # 默认触发stages
+# 钩子跑完，收集所有失败结果再汇总输出,true为失败就停下
+fail_fast: false
+
+minimum_pre_commit_version: "4.7.0"  # pre-commit 工具本身最低版本
+default_language_version:
+  python: python3.11                 # python 类型钩子默认使用 3.11
+# 排除目录
+exclude: |
+  (?x)^(
+    node_modules/|
+    \.venv/|
+    dist/|
+    build/|
+    vendor/
+  )|.*\.lock$
+
+
+# 仓库配置
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=500]
+      - id: detect-private-key
+
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.5.0
+    hooks:
+      - id: conventional-pre-commit
+        name: conventional commit message
+        stages: [commit-msg]
+        args:
+          - --verbose
+          # 可选：收窄或扩展 type 白名单（位置参数，不加 --types）
+          # - feat
+          # - fix
+          # - docs
+          # - refactor
+          # - test
+          # - chore
+          # 可选：强制 scope 且限定合法 scope 集合
+          # - --force-scope
+          # - --scopes=api,client,db
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.5
+    hooks:
+      - id: ruff-check
+        name: ruff (lint + fix)
+        args: [--fix]
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: ruff (format)
+        types_or: [python, pyi]
+
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        name: detect-secrets (baseline)
+        args: [--baseline, .secrets.baseline]
+        exclude: ^(tests/|fixtures/|\.env$|\.env\.example|.*\.lock$)
+
+  - repo: local
+    hooks:
+      - id: pytest
+        name: pytest (full suite, pre-push)
+        entry: uv run pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

@@ -1,14 +1,10 @@
-from collections.abc import AsyncIterator
-
 import httpx
 import pytest
-import requests
 from pydantic import SecretStr
 from rich.console import Console
 
 from llm_app.core.config import LLMSettings
 from llm_app.core.exceptions import ExternalServiceError
-from llm_app.utils import common_class
 from llm_app.utils.common_class import CommonLlmApi
 
 

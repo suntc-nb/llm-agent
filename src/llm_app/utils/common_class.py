@@ -3,7 +3,6 @@ from collections.abc import AsyncIterator
 from typing import Literal
 
 import httpx
-import requests
 from pydantic import BaseModel, Field
 
 from llm_app.core.config import LLMSettings

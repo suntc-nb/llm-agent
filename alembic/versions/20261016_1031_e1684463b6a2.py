@@ -5,9 +5,8 @@ Revises: 45160aec4cd5
 Create Date: 2026-10-16 10:31:24.378922
 
 """
-from collections.abc import Sequence
 
-import sqlalchemy as sa
+from collections.abc import Sequence
 
 from alembic import op
 

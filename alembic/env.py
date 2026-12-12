@@ -20,7 +20,6 @@ if config.config_file_name is not None:
 from llm_app.core.database import SQLITE_DATABASE_URL, Base
 
 # 必须导入模型模块，否则 Base.metadata 为空，autogenerate 检测不到任何表
-from llm_app.models import models
 
 target_metadata = Base.metadata
 
