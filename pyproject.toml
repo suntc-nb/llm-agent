@@ -20,25 +20,16 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.20.0",
-    "bcrypt>=5.0.0",
-    "dotenv>=0.9.9",
     "fastapi>=0.141.1",
-    "langchain>=1.4.2",
-    "numpy>=2.4.6",
-    "pandas>=3.0.6",
-    "passlib[bcrypt]>=1.7.4",
     "pwdlib[argon2]>=0.3.1",
     "pydantic-settings>=2.15.0",
     "pyjwt>=2.14.0",
-    "python-jose>=3.5.0",
-    "python-multipart>=0.0.32",
-    "requests>=2.34.2",
     "sqlalchemy>=2.1.4",
     "torch>=2.14.0",
     "transformers>=5.17.0",
     "uvicorn>=0.54.0",
-    "zai-sdk>=0.2.3",
     "httpx>=0.28.1",
+    "cachetools>=8.0.5",
 ]
 
 [dependency-groups]
