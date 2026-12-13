@@ -20,11 +20,11 @@
 |---|---|
 | Web 框架 | FastAPI + Uvicorn |
 | ORM / 迁移 | SQLAlchemy 2.x + Alembic |
-| 数据库 | SQLite |
+| 数据库 | SQLite（Phase 1 迁移 PostgreSQL） |
 | 配置 | pydantic-settings + `.env` |
 | HTTP 客户端 | httpx（异步、流式） |
 | 鉴权 | PyJWT + pwdlib(Argon2) |
-| 分词 | transformers（`BAAI/bge-m3` tokenizer） |
+| 分词 | transformers（Phase 2 替换为启发式 TokenCounter） |
 | 前端 | 原生 HTML / CSS / JavaScript |
 
 ## 目录结构
@@ -62,6 +62,17 @@ uv run uvicorn llm_app.server.app:app --reload
 - 对话界面：`http://127.0.0.1:8000/static/index.html`
 - 接口文档：`http://127.0.0.1:8000/docs`
 
+## 测试与检查
+
+```bash
+uv run pytest -q
+uv run pytest --cov=src/llm_app --cov-report=term-missing
+uv run ruff check src tests
+uv run pyright
+```
+
+当前包含 74 个单元测试，覆盖率门槛为 80%，提交前由 pre-commit 自动执行 lint、格式化与密钥扫描。
+
 ## 环境变量
 
 | 变量 | 说明 |
@@ -97,9 +108,33 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 
 中间件为每个请求生成或读取 `X-Request-ID` 写入 contextvars，日志格式化器从中取值，一次请求的所有日志行可被串联检索。
 
-## 已知限制与后续计划
+## 文档
 
-- **RAG 与 Agent 尚未集成**：依赖中已引入 LangChain，检索增强与工具调用目前处于实验阶段，本项目只完成了对话与流式链路。
+- [系统架构](docs/architecture.md)
+- [架构决策记录](docs/adr/README.md)
+- [错误码目录](docs/error-codes.md)
+- [环境变量](docs/environment.md)
+
+## 路线图
+
+| 阶段 | 内容 |
+|---|---|
+| Phase 0 | 文档、依赖治理、工程基线 |
+| Phase 1 | PostgreSQL + asyncpg |
+| Phase 2 | 启发式 TokenCounter，移除 torch / transformers |
+| Phase 3 | Redis 会话记忆 |
+| Phase 4 | Docker Compose |
+| Phase 5 | Nginx、自签 TLS、SSE 代理配置 |
+| Phase 6 | GitHub Actions CI |
+| Phase 7 | Prometheus + Loki + Tempo + Grafana + Alloy |
+| Phase 8 | VM 部署与 SSH 自动发布 |
+| Phase 9 | 备份、回滚与运行手册 |
+| Phase 10 | 集成测试、压测与文档收尾 |
+
+## 已知限制
+
+- **RAG 与 Agent 尚未集成**：当前只完成对话与流式链路。
 - **会话缓存为进程内实现**：多实例部署需替换为 Redis。
 - **前端未做工程化**：原生 JS，无构建流程与组件拆分。
-- **缺少自动化测试**：尚未补齐单元测试与接口测试。
+- **测试以单元测试为主**：集成测试与端到端测试尚未覆盖。
+- **可观测性仅有日志**：指标与链路追踪将在 Phase 7 接入。

@@ -1,0 +1,47 @@
+# 环境变量
+
+## 当前生效
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `SQLITE_DATABASE_URL` | 空 | SQLite 连接串，Phase 1 迁移 PostgreSQL 后移除 |
+| `BIGMODEL_API_KEY` | 空 | 大模型 API 密钥 |
+| `BIGMODEL_ZAI_URL` | 空 | OpenAI 兼容接口地址 |
+| `BIGMODEL_MODEL_NAME` | 空 | 模型名称 |
+| `SECRET_KEY` | 空 | JWT 签名密钥，生产环境必须使用强随机值 |
+| `ALGORITHM` | `HS256` | JWT 签名算法 |
+| `TOKEN_EXPIRE_TIME` | `30` | 令牌有效期（分钟） |
+| `LOG_LEVEL` | `INFO` | 日志级别 |
+| `LOG_FORMAT` | `text` | `text` 或 `json` |
+| `LOG_FILE` | 空 | 日志文件路径，空表示只输出控制台 |
+| `LOG_MAX_BYTES` | `10485760` | 单个日志文件最大字节数 |
+| `LOG_BACKUP_COUNT` | `5` | 轮转保留文件数 |
+| `LOG_REDACT` | `true` | 是否启用敏感信息脱敏 |
+
+## 后续阶段引入
+
+| 变量 | 阶段 | 说明 |
+|---|---|---|
+| `DATABASE_URL` | Phase 1 | PostgreSQL 异步连接串 |
+| `REDIS_URL` | Phase 3 | Redis 连接串 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Phase 7 | Alloy 的 OTLP 入口 |
+| `OTEL_SERVICE_NAME` | Phase 7 | 服务名，用于 trace 和指标标签 |
+| `GRAFANA_ADMIN_PASSWORD` | Phase 7 | Grafana 管理员密码 |
+| `ENV` | Phase 8 | `development` / `production` |
+
+具体变量名在对应阶段落地时以 `.env.example` 为准。
+
+## 文件约定
+
+| 文件 | 用途 | 是否提交 |
+|---|---|---|
+| `.env.example` | 变量模板，敏感字段留空 | 是 |
+| `.env` | 本地开发配置 | 否 |
+| `.env.production` | VM 生产配置 | 否 |
+
+## 安全规则
+
+- `SECRET_KEY`、`BIGMODEL_API_KEY` 不得写入仓库、镜像和日志。
+- 生产环境变量通过 VM 上的 `.env.production` 注入。
+- 怀疑密钥泄露时立即轮换，并让现有 Token 失效。
+- 日志中的密码、Token、手机号、身份证号会经过脱敏过滤器。
