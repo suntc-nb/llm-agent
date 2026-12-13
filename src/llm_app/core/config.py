@@ -33,6 +33,7 @@ class AppSettings(BaseSettings):
     log_file: str = ''
     log_max_bytes: int = 10 * 1024 * 1024
     log_backup_count: int = 5
+    log_redact: bool = True
     model_config = SettingsConfigDict(
         env_file=ROOT_DIR / '.env',
         extra='ignore',
@@ -55,3 +56,14 @@ class LLMSettings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> LLMSettings:
     return LLMSettings()  # type: ignore
+
+
+class AuthSettings(BaseSettings):
+    secret_key: SecretStr
+    algorithm: str = 'HS256'
+    token_expire_time: int = 30
+    model_config = SettingsConfigDict(
+        env_file=ROOT_DIR / '.env',
+        env_prefix='',  # 沿用现有 SECRET_KEY / ALGORITHM / TOKEN_EXPIRE_TIME
+        extra='ignore',
+    )

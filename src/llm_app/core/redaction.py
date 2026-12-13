@@ -52,6 +52,21 @@ def redact_text(text: str) -> str:
     return text
 
 
+def redact_field(key: str, value: Any) -> Any:
+    """按键名脱敏单个字段。
+
+    Args:
+        key: 字段名，命中敏感模式时整体替换为 MASK。
+        value: 字段值，键名未命中时递归脱敏。
+
+    Returns:
+        脱敏后的值；键名命中时统一返回 MASK。
+    """
+    if _SENSITIVE_KEY.search(key):
+        return MASK
+    return redact_value(value)
+
+
 def redact_value(value: Any) -> Any:
     """递归脱敏 dict / list / tuple / str。
 
@@ -70,10 +85,7 @@ def redact_value(value: Any) -> Any:
     if isinstance(value, Mapping):
         # Any 经 isinstance 收窄后泛型参数为 Unknown，显式 cast 为 Any 消除 Unknown
         mapping = cast(Mapping[Any, Any], value)
-        return {
-            key: MASK if _SENSITIVE_KEY.search(str(key)) else redact_value(item)
-            for key, item in mapping.items()
-        }
+        return {key: redact_field(str(key), item) for key, item in mapping.items()}
     if isinstance(value, (list, tuple)):
         # 同上：收窄后的元素类型为 Unknown，cast 为 Any 消除
         sequence = cast(list[Any] | tuple[Any, ...], value)

@@ -1,17 +1,14 @@
-import os
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 import jwt
-from dotenv import find_dotenv, load_dotenv
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pwdlib import PasswordHash
 from pydantic import BaseModel, Field
 
+from llm_app.core.config import AuthSettings
 from llm_app.core.exceptions import InvalidTokenError, MissingCredentialsError, TokenExpiredError
-
-_ = load_dotenv(find_dotenv())
 
 
 class JwtConfigInfo(BaseModel):
@@ -24,17 +21,13 @@ class UserInfo(BaseModel):
     user_id: str = Field(description='用户id')
 
 
-JWT_SECRET_KEY = os.getenv('SECRET_KEY', '')
-JWT_ALGORITHM = os.getenv('ALGORITHM', '')
-JWT_TOKEN_EXPIRE_TIME = os.getenv('TOKEN_EXPIRE_TIME', '')
+auth_settings = AuthSettings()  # type: ignore[call-arg]  # 由 pydantic-settings 从环境变量/.env 注入
 
 jwt_config_info = JwtConfigInfo(
-    secret_key=JWT_SECRET_KEY,
-    algorithm=JWT_ALGORITHM,
-    token_expire_time=int(JWT_TOKEN_EXPIRE_TIME),
+    secret_key=auth_settings.secret_key.get_secret_value(),
+    algorithm=auth_settings.algorithm,
+    token_expire_time=auth_settings.token_expire_time,
 )
-
-# print(jwt_config_info.model_dump())
 
 pwd_context = PasswordHash.recommended()
 
@@ -81,7 +74,7 @@ WWW_AUTH_HEADERS = {'WWW-Authenticate': 'Bearer'}
 
 
 def get_current_user(
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(security)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
 ) -> dict:
     if credentials is None:
         raise MissingCredentialsError(headers=WWW_AUTH_HEADERS)
@@ -96,7 +89,7 @@ def get_current_user(
         raise TokenExpiredError(headers=WWW_AUTH_HEADERS) from err
     except jwt.InvalidTokenError as err:
         raise InvalidTokenError(headers=WWW_AUTH_HEADERS) from err
-    user_id: str = payload.get('sub')  # pyright: ignore[reportAssignmentType]
-    if user_id is None:
+    user_id = payload.get('sub')
+    if not isinstance(user_id, str) or not user_id:
         raise InvalidTokenError('Token 缺少用户标识', headers=WWW_AUTH_HEADERS)
     return {'user_id': user_id}

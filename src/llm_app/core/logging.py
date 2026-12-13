@@ -6,6 +6,7 @@ from typing import Any
 
 from llm_app.core.config import ROOT_DIR, AppSettings
 from llm_app.core.context import get_request_id
+from llm_app.core.redaction import redact_field, redact_text
 
 logger = logging.getLogger(__name__)
 _CONFIGURED_FLAG = '_llm_app_logging_configured'
@@ -16,6 +17,30 @@ _STANDARD_RECORD_KEYS = frozenset(logging.LogRecord('', 0, '', 0, '', None, None
     'asctime',
     'request_id',
 }
+
+_EXCEPTION_FORMATTER = logging.Formatter()
+
+
+class SensitiveDataFilter(logging.Filter):
+    """对 LogRecord 的消息、参数、extra 和异常文本做脱敏。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # 1. 先得到最终消息（处理 %s 占位符），再脱敏，最后清空 args
+        messages = record.getMessage()
+        record.msg = redact_text(messages)
+        record.args = ()
+
+        # 2. 异常文本预先格式化并脱敏，Formatter 会优先使用 record.exc_text
+        if record.exc_info and not record.exc_text:
+            record.exc_text = redact_text(_EXCEPTION_FORMATTER.formatException(record.exc_info))
+
+        # 3. 递归脱敏所有非标准字段（即 extra）
+        for key, value in list(record.__dict__.items()):
+            if key in _STANDARD_RECORD_KEYS or key.startswith('_'):
+                continue
+            record.__dict__[key] = redact_field(key, value)
+
+        return True
 
 
 class JsonFormatter(logging.Formatter):
@@ -28,7 +53,7 @@ class JsonFormatter(logging.Formatter):
             'message': record.getMessage(),
         }
         if record.exc_info:
-            payload['exception'] = self.formatException(record.exc_info)
+            payload['exception'] = record.exc_text or self.formatException(record.exc_info)
 
         # 提取 extra：所有不在标准集合里的属性
         for key, value in record.__dict__.items():
@@ -63,13 +88,19 @@ def setup_logging(settings: AppSettings | None = None) -> None:
             log_path = ROOT_DIR / log_path
         log_path.parent.mkdir(parents=True, exist_ok=True)  # 先建目录
 
+    # 按开关组装 handler 的 filter 列表
+    handler_filters = ['request_id']
+
+    if settings.log_redact:
+        handler_filters.append('sensitive')
+
     # 2. 先组装 handlers，console 永远有
     handlers: dict[str, Any] = {
         'console': {
             'class': 'logging.StreamHandler',
             'level': settings.log_level,
             'formatter': settings.log_format,
-            'filters': ['request_id'],
+            'filters': handler_filters,
             'stream': 'ext://sys.stdout',
         },
     }
@@ -80,7 +111,7 @@ def setup_logging(settings: AppSettings | None = None) -> None:
             'class': 'logging.handlers.RotatingFileHandler',
             'level': settings.log_level,
             'formatter': settings.log_format,
-            'filters': ['request_id'],
+            'filters': handler_filters,
             'filename': str(log_path),
             'maxBytes': settings.log_max_bytes,
             'backupCount': settings.log_backup_count,
@@ -90,6 +121,8 @@ def setup_logging(settings: AppSettings | None = None) -> None:
 
     # 4. root 的 handler 列表跟着 handlers 走
     handler_list = list(handlers)
+
+    # 日志配置明细
     config: dict[str, Any] = {
         'version': 1,
         'disable_existing_loggers': False,
@@ -102,6 +135,7 @@ def setup_logging(settings: AppSettings | None = None) -> None:
         },
         'filters': {
             'request_id': {'()': 'llm_app.core.logging.RequestIdFilter'},
+            'sensitive': {'()': 'llm_app.core.logging.SensitiveDataFilter'},
         },
         'handlers': handlers,
         'root': {

@@ -1,6 +1,7 @@
 import json
 import logging
 import logging.config
+import sys
 
 # import sys
 import pytest
@@ -8,7 +9,8 @@ from rich.console import Console
 
 from llm_app.core import logging as logging_module
 from llm_app.core.context import reset_request_id, set_request_id
-from llm_app.core.logging import JsonFormatter, RequestIdFilter, setup_logging
+from llm_app.core.logging import JsonFormatter, RequestIdFilter, SensitiveDataFilter, setup_logging
+from llm_app.core.redaction import MASK
 
 
 def make_record(**attrs) -> logging.LogRecord:
@@ -163,7 +165,7 @@ def test_setup_logging_console_only(captured_config) -> None:
     assert config['root']['level'] == 'DEBUG'
     assert config['root']['handlers'] == ['console']
     assert config['handlers']['console']['formatter'] == 'text'
-    assert config['handlers']['console']['filters'] == ['request_id']
+    assert config['handlers']['console']['filters'] == ['request_id', 'sensitive']
     assert 'file' not in config['handlers']
     assert config['loggers']['uvicorn.access']['level'] == 'WARNING'
     assert '%(request_id)s' in config['formatters']['text']['format']
@@ -189,7 +191,7 @@ def test_setup_logging_file_handler(captured_config, tmp_path, console: Console)
     )
     setup_logging(settings)
     config = captured_config[0]
-    console.print(config)
+    # console.print(config)
     # TODO: log_path.parent 目录已创建
     # TODO: file handler class / filename / maxBytes / backupCount / formatter='json'
     # TODO: root.handlers == ['console', 'file']
@@ -227,3 +229,70 @@ def test_setup_logging_is_idempotent(captured_config) -> None:
 
     # TODO: len(captured_config) == 1
     assert len(captured_config) == 1
+
+
+def test_sensitive_filter_redacts_message_and_extra(console: Console) -> None:
+    record = make_record(password='plain', user={'token': 'abc', 'name': 'Tom'})
+    record.msg = 'login password=secret'
+    record.args = ()
+
+    SensitiveDataFilter().filter(record)
+
+    # TODO: record.password == MASK
+    # TODO: record.user == {'token': MASK, 'name': 'Tom'}
+    # TODO: 'secret' not in record.getMessage()
+
+    # console.print(vars(record))
+
+    assert record.password == MASK  # pyright: ignore[reportAttributeAccessIssue]
+    assert record.user == {'token': MASK, 'name': 'Tom'}  # pyright: ignore[reportAttributeAccessIssue]
+    assert 'secret' not in record.getMessage()
+
+
+# 测试sensitive_filter
+def test_sensitive_filter_handles_percent_placeholders() -> None:
+    record = make_record()
+    record.msg = 'token=%s'
+    record.args = ('supersecret',)
+
+    SensitiveDataFilter().filter(record)
+
+    # TODO: record.getMessage() == 'token=***'
+    # TODO: record.args == ()
+
+    assert record.getMessage() == 'token=***'
+    assert record.args == ()
+
+
+def test_sensitive_filter_redacts_exception_text(console: Console) -> None:
+    try:
+        raise ValueError('login failed: token=supersecret')
+    except ValueError:
+        record = make_record(exc_info=sys.exc_info())
+
+    SensitiveDataFilter().filter(record)
+    # console.print(vars(record))
+
+    # TODO: record.exc_text 不为空，且 'supersecret' 不在里面
+    assert record.exc_text
+    assert 'supersecret' not in record.exc_text
+
+
+def test_setup_logging_enables_redaction_by_default(captured_config) -> None:
+    settings = logging_module.AppSettings(_env_file=None, log_file='')  # pyright: ignore[reportCallIssue]
+    setup_logging(settings)
+    handlers = captured_config[0]['handlers']
+    # TODO: console['filters'] == ['request_id', 'sensitive']
+
+    assert handlers['console']['filters'] == ['request_id', 'sensitive']
+
+
+def test_setup_logging_can_disable_redaction(captured_config) -> None:
+    settings = logging_module.AppSettings(_env_file=None, log_file='', log_redact=False)  # pyright: ignore[reportCallIssue]
+    setup_logging(settings)
+    handlers = captured_config[0]['handlers']
+    # TODO: console['filters'] == ['request_id']
+    # TODO: 'sensitive' 仍存在于 config['filters'] 中（只是没挂到 handler）
+
+    assert handlers['console']['filters'] == ['request_id']
+    assert 'sensitive' in captured_config[0]['filters']
