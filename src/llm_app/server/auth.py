@@ -52,7 +52,7 @@ def verify_pwd(plain_pwd: str, hashed_pwd: str) -> bool:
         hashed_pwd (str): 密文密码
 
     Returns:
-        bool: 登录结果,ture or false
+        bool: 登录结果,true or false
     """
     return pwd_context.verify(plain_pwd, hashed_pwd)
 

@@ -5,7 +5,6 @@ import sys
 
 # import sys
 import pytest
-from rich.console import Console
 
 from llm_app.core import logging as logging_module
 from llm_app.core.context import reset_request_id, set_request_id
@@ -82,8 +81,6 @@ def test_json_formatter_merges_extra_and_skips_reserved() -> None:
     # TODO: user_id 出现在 payload
     # TODO: 'pathname' 等 LogRecord 内置字段不出现在 payload
     # TODO: payload['obj'] 是字符串（default=str 兜底）
-
-    print(payload)
 
     assert 'user_id' in payload
     assert payload.get('user_id') == 'u1'
@@ -174,12 +171,7 @@ def test_setup_logging_console_only(captured_config) -> None:
 # 测试 5：文件轮转 + 自动建目录
 
 
-@pytest.fixture
-def console() -> Console:
-    return Console()
-
-
-def test_setup_logging_file_handler(captured_config, tmp_path, console: Console) -> None:
+def test_setup_logging_file_handler(captured_config, tmp_path) -> None:
     log_path = tmp_path / 'nested' / 'app.log'
     settings = logging_module.AppSettings(
         _env_file=None,  # pyright: ignore[reportCallIssue]
@@ -191,7 +183,6 @@ def test_setup_logging_file_handler(captured_config, tmp_path, console: Console)
     )
     setup_logging(settings)
     config = captured_config[0]
-    # console.print(config)
     # TODO: log_path.parent 目录已创建
     # TODO: file handler class / filename / maxBytes / backupCount / formatter='json'
     # TODO: root.handlers == ['console', 'file']
@@ -209,14 +200,12 @@ def test_setup_logging_file_handler(captured_config, tmp_path, console: Console)
 
 
 def test_relative_log_file_resolves_against_root(
-    captured_config, monkeypatch: pytest.MonkeyPatch, tmp_path, console
+    captured_config, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     monkeypatch.setattr(logging_module, 'ROOT_DIR', tmp_path)
     settings = logging_module.AppSettings(_env_file=None, log_file='logs/app.log')  # pyright: ignore[reportCallIssue]
     setup_logging(settings)
     config = captured_config[0]
-
-    # console.print(config)
 
     # TODO: filename == str(tmp_path / 'logs' / 'app.log')
     assert config['handlers']['file']['filename'] == str(tmp_path / 'logs' / 'app.log')
@@ -231,7 +220,7 @@ def test_setup_logging_is_idempotent(captured_config) -> None:
     assert len(captured_config) == 1
 
 
-def test_sensitive_filter_redacts_message_and_extra(console: Console) -> None:
+def test_sensitive_filter_redacts_message_and_extra() -> None:
     record = make_record(password='plain', user={'token': 'abc', 'name': 'Tom'})
     record.msg = 'login password=secret'
     record.args = ()
@@ -241,8 +230,6 @@ def test_sensitive_filter_redacts_message_and_extra(console: Console) -> None:
     # TODO: record.password == MASK
     # TODO: record.user == {'token': MASK, 'name': 'Tom'}
     # TODO: 'secret' not in record.getMessage()
-
-    # console.print(vars(record))
 
     assert record.password == MASK  # pyright: ignore[reportAttributeAccessIssue]
     assert record.user == {'token': MASK, 'name': 'Tom'}  # pyright: ignore[reportAttributeAccessIssue]
@@ -264,14 +251,13 @@ def test_sensitive_filter_handles_percent_placeholders() -> None:
     assert record.args == ()
 
 
-def test_sensitive_filter_redacts_exception_text(console: Console) -> None:
+def test_sensitive_filter_redacts_exception_text() -> None:
     try:
         raise ValueError('login failed: token=supersecret')
     except ValueError:
         record = make_record(exc_info=sys.exc_info())
 
     SensitiveDataFilter().filter(record)
-    # console.print(vars(record))
 
     # TODO: record.exc_text 不为空，且 'supersecret' 不在里面
     assert record.exc_text

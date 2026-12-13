@@ -1,15 +1,7 @@
-import pytest
-from rich.console import Console
-
 from llm_app.core.redaction import MASK, redact_text, redact_value
 
 
-@pytest.fixture
-def console() -> Console:
-    return Console()
-
-
-def test_redact_sensitive_keys_recursively(console: Console) -> None:
+def test_redact_sensitive_keys_recursively() -> None:
     raw_data = {
         'Authorization': 'Bearer 7c6415f256ffd3ec851441918b2e49d2',
         'password': '123',
@@ -20,7 +12,6 @@ def test_redact_sensitive_keys_recursively(console: Console) -> None:
     }
 
     data = redact_value(raw_data)
-    # console.print(data)
 
     assert data.get('Authorization') == MASK
     assert data.get('password') == MASK

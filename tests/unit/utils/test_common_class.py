@@ -1,7 +1,6 @@
 import httpx
 import pytest
 from pydantic import SecretStr
-from rich.console import Console
 
 from llm_app.core.config import LLMSettings
 from llm_app.core.exceptions import ExternalServiceError
@@ -14,11 +13,6 @@ def llm() -> CommonLlmApi:
         api_key=SecretStr('test-key'), zai_url='http://llm.test/chat', model_name='test-model'
     )
     return CommonLlmApi(settings, temperature=0.5, top_p=0.9)
-
-
-@pytest.fixture
-def console() -> Console:
-    return Console()
 
 
 # 1. 纯函数：headers / payload
@@ -48,7 +42,7 @@ def test_build_payload(llm: CommonLlmApi) -> None:
 # 2. 异步 astream_chat()：正常 / 500 / 超时 / 连接失败
 
 
-async def test_astream_chat_yields_lines(llm: CommonLlmApi, console: Console) -> None:
+async def test_astream_chat_yields_lines(llm: CommonLlmApi) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b'data: {"a": 1}\n\ndata: [DONE]\n\n')
 
@@ -58,14 +52,12 @@ async def test_astream_chat_yields_lines(llm: CommonLlmApi, console: Console) ->
             line async for line in llm.astream_chat(client, [{'role': 'user', 'content': 'hi'}])
         ]
 
-    # console.print(lines)
-
     # TODO: 断言 'data: {"a": 1}' 和 'data: [DONE]' 都在 lines 里
     assert 'data: {"a": 1}' in lines
     assert 'data: [DONE]' in lines
 
 
-async def test_astream_chat_maps_http_error(llm: CommonLlmApi, console: Console) -> None:
+async def test_astream_chat_maps_http_error(llm: CommonLlmApi) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(500, content=b'upstream boom')
 
@@ -77,7 +69,6 @@ async def test_astream_chat_maps_http_error(llm: CommonLlmApi, console: Console)
 
     err = exc_info.value
 
-    # console.print(vars(err))
     # TODO: err.details == {'upstream_status': 500}
     # TODO: err.internal_details == {'upstream_body': 'upstream boom'}
 
@@ -99,7 +90,7 @@ async def test_astream_chat_maps_timeout(llm: CommonLlmApi) -> None:
     assert isinstance(exc_info.value.__cause__, httpx.ReadTimeout)
 
 
-async def test_astream_chat_maps_connection_error(llm: CommonLlmApi, console: Console) -> None:
+async def test_astream_chat_maps_connection_error(llm: CommonLlmApi) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError('refused', request=request)
 
@@ -109,6 +100,5 @@ async def test_astream_chat_maps_connection_error(llm: CommonLlmApi, console: Co
             async for _ in llm.astream_chat(client, [{'role': 'user', 'content': 'hi'}]):
                 pass
 
-    console.print(vars(exc_info.value))
     # TODO: 同上，断言消息包含 '连接失败'，__cause__ 是 ConnectError
     assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
