@@ -73,7 +73,7 @@ repos:
       - id: detect-secrets
         name: detect-secrets (baseline)
         args: [--baseline, .secrets.baseline]
-        exclude: ^(tests/|fixtures/|\.env$|\.env\.example|.*\.lock$)
+        exclude: ^(tests/|fixtures/|alembic/versions/|\.env$|\.env\.example|.*\.lock$)
 
   - repo: local
     hooks:

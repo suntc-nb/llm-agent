@@ -1,86 +1,67 @@
+import asyncio
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import pool
+from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
+from llm_app.core.config import DBSettings
+from llm_app.core.database import Base
+from llm_app.models import models  # noqa: F401
 
-# this is the Alembic Config object, which provides
-# access to the values within the .ini file in use.
+# 拿到 Alembic 的 `Config` 对象，它代表 ini 的内存视图。
 config = context.config
-
-# Interpret the config file for Python logging.
-# This line sets up loggers basically.
+# 查找是否有alembic.ine文件,使用这个文件的内容配置logging
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# add your model's MetaData object here
-# for 'autogenerate' support
-# from myapp import mymodel
-# target_metadata = mymodel.Base.metadata
-from llm_app.core.database import SQLITE_DATABASE_URL, Base
-
-# 必须导入模型模块，否则 Base.metadata 为空，autogenerate 检测不到任何表
-
+# 从 .env 读取 DATABASE_URL；url 中的 % 需要转义，避免 configparser 插值报错
+config.set_main_option(
+    'sqlalchemy.url',
+    DBSettings().database_url.replace('%', '%%'),  # pyright: ignore[reportCallIssue]
+)
+# 获取models里定义的表结构,这些表结构都映射在.metadata里
 target_metadata = Base.metadata
-
-# other values from the config, defined by the needs of env.py,
-# can be acquired:
-# my_important_option = config.get_main_option("my_important_option")
-# ... etc.
-
-if SQLITE_DATABASE_URL:
-    config.set_main_option('sqlalchemy.url', SQLITE_DATABASE_URL)
 
 
 def run_migrations_offline() -> None:
-    """Run migrations in 'offline' mode.
-
-    This configures the context with just a URL
-    and not an Engine, though an Engine is acceptable
-    here as well.  By skipping the Engine creation
-    we don't even need a DBAPI to be available.
-
-    Calls to context.execute() here emit the given string to the
-    script output.
-
-    """
     context.configure(
         url=config.get_main_option('sqlalchemy.url'),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={'paramstyle': 'named'},
-        render_as_batch=True,
+        compare_type=True,
+        compare_server_default=True,
     )
-
     with context.begin_transaction():
         context.run_migrations()
 
 
-def run_migrations_online() -> None:
-    """Run migrations in 'online' mode.
+def do_run_migrations(connection: Connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+        compare_server_default=True,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
 
-    In this scenario we need to create an Engine
-    and associate a connection with the context.
 
-    """
-    connectable = engine_from_config(
+async def run_async_migrations() -> None:
+    connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix='sqlalchemy.',
         poolclass=pool.NullPool,
     )
+    async with connectable.connect() as connection:
+        await connection.run_sync(do_run_migrations)
+    await connectable.dispose()
 
-    with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-            compare_server_default=True,
-            # SQLite 不支持 ALTER TABLE ADD CONSTRAINT，需用 batch 模式重建表
-            render_as_batch=True,
-        )
 
-        with context.begin_transaction():
-            context.run_migrations()
+def run_migrations_online() -> None:
+    asyncio.run(run_async_migrations())
 
 
 if context.is_offline_mode():

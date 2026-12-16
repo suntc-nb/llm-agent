@@ -1,3 +1,6 @@
+from types import TracebackType
+from typing import Self
+
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -9,32 +12,40 @@ class FakeSession:
         self.closed = False
         self.rolled_back = False
 
-    def close(self) -> None:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         self.closed = True
 
-    def rollback(self) -> None:
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def rollback(self) -> None:
         self.rolled_back = True
 
 
-def test_get_db_closes_session(monkeypatch) -> None:
+async def test_get_db_closes_session(monkeypatch) -> None:
     fake = FakeSession()
     monkeypatch.setattr(database, 'SessionLocal', lambda: fake)
 
     gen = database.get_db()
-    assert next(gen) is fake
-    with pytest.raises(StopIteration):
-        next(gen)
+    assert await anext(gen) is fake
+    with pytest.raises(StopAsyncIteration):
+        await anext(gen)
     assert fake.closed is True
 
 
-def test_get_db_rolls_back_on_sqlalchemy_error(monkeypatch) -> None:
+async def test_get_db_rolls_back_on_sqlalchemy_error(monkeypatch) -> None:
     fake = FakeSession()
     monkeypatch.setattr(database, 'SessionLocal', lambda: fake)
 
     gen = database.get_db()
-    next(gen)
+    await anext(gen)
     with pytest.raises(SQLAlchemyError):
-        gen.throw(SQLAlchemyError('boom'))
+        await gen.athrow(SQLAlchemyError('boom'))
 
     assert fake.rolled_back is True
     assert fake.closed is True

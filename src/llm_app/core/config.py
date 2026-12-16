@@ -9,14 +9,15 @@ ROOT_DIR = Path(__file__).resolve().parents[3]
 
 
 class DBSettings(BaseSettings):
-    """数据库连接配置，环境变量统一使用 SQLITE_ 前缀。"""
+    """数据库连接配置"""
 
-    database_url: str = ''
+    # database_url 不设默认值。配置缺失时启动即报错，避免带着空连接串运行
+    database_url: str
     model_config = SettingsConfigDict(
         env_file=ROOT_DIR / '.env',
         extra='ignore',
         env_file_encoding='utf-8',
-        env_prefix='SQLITE_',  # 环境变量统一前缀，如 APP_API_KEY
+        env_prefix='',
     )
 
 

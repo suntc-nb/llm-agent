@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from llm_app.core.config import AppSettings, get_settings
+from llm_app.core.config import AppSettings, DBSettings, get_settings
 
 
 def test_app_settings_defaults() -> None:
@@ -36,3 +36,18 @@ def test_get_settings_reads_env_and_caches(monkeypatch) -> None:
         assert first.model_name == second.model_name
     finally:
         get_settings.cache_clear()
+
+
+# 能从环境变量读取；缺失时启动即失败
+def test_db_settings_reads_database_url(monkeypatch) -> None:
+    url = 'postgresql+asyncpg://llm:secret@localhost:5432/llm_agent'
+    monkeypatch.setenv('DATABASE_URL', url)
+    settings = DBSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+    assert settings.database_url == url
+
+
+def test_db_settings_requires_database_url(monkeypatch) -> None:
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    with pytest.raises(ValidationError):
+        DBSettings(_env_file=None)  # pyright: ignore[reportCallIssue]

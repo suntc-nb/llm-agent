@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -20,12 +19,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from llm_app.core.config import get_settings
 from llm_app.core.context import get_request_id
-from llm_app.core.database import get_db
+from llm_app.core.database import SessionLocal, engine, get_db
 from llm_app.core.exceptions import (
     AppError,
     ExternalServiceError,
@@ -68,6 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
     # 日志入口
     setup_logging()
+    app.state.memory_lock = asyncio.Lock()
     # 超时按用途拆开：建连要快速失败，流式读取要允许模型长时间思考。
     app.state.http_client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
@@ -87,6 +87,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     finally:
         # 在同一个事件循环内关闭，释放连接池中的 keep-alive 连接
         await app.state.http_client.aclose()
+        await engine.dispose()
 
 
 app = FastAPI(title='LLM Chat Server', lifespan=lifespan, docs_url=None)
@@ -108,8 +109,6 @@ app.mount('/static', StaticFiles(directory=str(static_dir), html=True), name='st
 session_memory: TTLCache[str, TokenSlidingChatMemory] = TTLCache[str, TokenSlidingChatMemory](
     maxsize=100, ttl=7200
 )
-
-memory_lock = threading.Lock()
 
 
 @app.get('/docs', include_in_schema=False)
@@ -165,27 +164,27 @@ def debug_users(current_user: Annotated[dict, Depends(get_current_user)]):
 
 
 @app.post('/api/auth/register')
-def register(userinfo: schemas.UserInfo, db: Annotated[Session, Depends(get_db)]):
+async def register(userinfo: schemas.UserInfo, db: Annotated[AsyncSession, Depends(get_db)]):
     stmt = select(exists().where(models.UserInfo.user_name == userinfo.username))
-    if db.scalar(stmt):
+    if await db.scalar(stmt):
         raise UserAlreadyExistsError()
-    hash_pwd = encode_pwd(userinfo.password)
+    hash_pwd = await asyncio.to_thread(encode_pwd, userinfo.password)
     newuser = models.UserInfo(user_name=userinfo.username, user_hashed_pwd=hash_pwd)
     db.add(newuser)
     try:
-        db.commit()
+        await db.commit()
     except IntegrityError as exc:
-        db.rollback()
+        await db.rollback()
         if 'user_name' in str(exc.orig):
             raise UserAlreadyExistsError() from exc
         raise
-    db.refresh(newuser)
+    await db.refresh(newuser)
     return {'message': '用户注册成功'}
 
 
 @app.post('/api/auth/login')
-def login(
-    userinfo: schemas.LoginRegister, db: Annotated[Session, Depends(get_db)]
+async def login(
+    userinfo: schemas.LoginRegister, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> schemas.LoginResponse:
     """用户登录验证
     Args:
@@ -196,8 +195,13 @@ def login(
         LoginResponse: 登录响应（包含access_token、用户ID、用户名）
     """
     stmt = select(models.UserInfo).where(models.UserInfo.user_name == userinfo.username)
-    res_user = db.scalar(stmt)
-    if not res_user or not verify_pwd(userinfo.password, hashed_pwd=res_user.user_hashed_pwd):
+    res_user = await db.scalar(stmt)
+
+    if not res_user or not await asyncio.to_thread(
+        verify_pwd,
+        userinfo.password,
+        hashed_pwd=res_user.user_hashed_pwd,
+    ):
         raise InvalidCredentialsError(headers={'WWW-Authenticate': 'Bearer'})
 
     access_token = create_access_token(userinfo={'sub': res_user.user_id})
@@ -221,17 +225,17 @@ def login(
 
 
 @app.post('/api/session')
-def creat_session(
+async def creat_session(
     session_data: schemas.SessionCreate,
-    db: Annotated[Session, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
 ) -> schemas.SessionResponse | None:
     new_session = models.ChatSession(
         user_id=current_user['user_id'], session_name=session_data.session_name
     )
     db.add(new_session)
-    db.commit()
-    db.refresh(new_session)
+    await db.commit()
+    await db.refresh(new_session)
     return schemas.SessionResponse(
         session_id=new_session.session_id,
         session_name=new_session.session_name,
@@ -241,35 +245,35 @@ def creat_session(
 
 
 @app.get('/api/sessions')
-def list_sessions(
-    db: Annotated[Session, Depends(get_db)],
+async def list_sessions(
+    db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
 ) -> list[schemas.SessionResponse]:
     stmt = select(models.ChatSession).where(models.ChatSession.user_id == current_user['user_id'])
-    sessions = db.scalars(stmt).all()
+    sessions = (await db.scalars(stmt)).all()
 
     return [schemas.SessionResponse.model_validate(s) for s in sessions]
 
 
 @app.delete('/api/sessions/{session_id}')
-def delete_session(
+async def delete_session(
     session_id: str,
-    db: Annotated[Session, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
 ) -> dict:
     stmt = select(models.ChatSession).where(
         models.ChatSession.user_id == current_user['user_id'],
         models.ChatSession.session_id == session_id,
     )
-    session = db.scalar(stmt)
+    session = await db.scalar(stmt)
     if not session:
         raise SessionNotFoundError()
     # commit 后实例会过期，删除前先取出名称，避免 ObjectDeletedError
     session_name = session.session_name
 
     # chat_messages 外键已配置 ON DELETE CASCADE，子表消息由数据库级联删除
-    db.delete(session)
-    db.commit()
+    await db.delete(session)
+    await db.commit()
 
     session_memory.pop(session_id, None)
     return {
@@ -278,12 +282,15 @@ def delete_session(
     }
 
 
-def _load_memory(session_id: str, db: Session) -> TokenSlidingChatMemory:
+async def _load_memory(
+    session_id: str, db: AsyncSession, lock: asyncio.Lock
+) -> TokenSlidingChatMemory:
     """获取会话内存；不存在时从数据库历史重建。
 
     Args:
         session_id: 会话 ID。
-        db: 数据库会话。
+        db: 异步数据库会话。
+        lock:
 
     Returns:
         TokenSlidingChatMemory: 该会话的内存对象。
@@ -291,7 +298,7 @@ def _load_memory(session_id: str, db: Session) -> TokenSlidingChatMemory:
     memory = session_memory.get(session_id)
     if memory is not None:
         return memory
-    with memory_lock:
+    async with lock:
         # 双重检查：等待锁期间可能已被其他请求创建
         memory = session_memory.get(session_id)
         if memory is not None:
@@ -302,25 +309,26 @@ def _load_memory(session_id: str, db: Session) -> TokenSlidingChatMemory:
             .order_by(models.ChatMessage.created_at)
         )
         memory = TokenSlidingChatMemory(max_total_tokens=4000)
-        for msg in db.scalars(stmt).all():
+        result = await db.scalars(stmt)
+        for msg in result.all():
             memory.add_message(role=msg.role, content=msg.content)
         session_memory[session_id] = memory
     return memory
 
 
-def _save_assistant_message(
-    db: Session,
+async def _save_assistant_message(
     session_id: str,
     content: str,
 ) -> bool:
-    """持久化 assistant 消息并同步内存，失败时回滚且不中断流。"""
+    """持久化 assistant 消息并同步内存，失败时由会话上下文自动回滚且不中断流。"""
     try:
-        db.add(models.ChatMessage(session_id=session_id, role='assistant', content=content))
-        db.commit()
-        # memory.add_message(role='assistant', content=content)
+        async with SessionLocal() as db:
+            db.add(models.ChatMessage(session_id=session_id, role='assistant', content=content))
+            await db.commit()
+
         return True
     except SQLAlchemyError as exc:
-        db.rollback()
+        # db.rollback()
         logger.error(
             '保存 assistant 消息失败, session_id=%s',
             session_id,
@@ -337,7 +345,6 @@ def _save_assistant_message(
 async def chat_stream_generator(
     client: httpx.AsyncClient,
     session_id: str,
-    db: Session,
     memory: TokenSlidingChatMemory,
 ) -> AsyncGenerator[str, None]:
     """流式返回 LLM 回复，并在结束时持久化。
@@ -405,9 +412,7 @@ async def chat_stream_generator(
         )
     finally:
         if assistant_content:
-            save_status = await asyncio.to_thread(
-                _save_assistant_message, db, session_id, assistant_content
-            )
+            save_status = await _save_assistant_message(session_id, assistant_content)
             if save_status:
                 memory.add_message(role='assistant', content=assistant_content)
             else:
@@ -420,42 +425,44 @@ async def chat_stream_generator(
                         'session_id': session_id,
                     },
                 )
-        # response.close()
 
     yield encode_event('done', {})
 
 
 @app.post('/api/chat/stream')
-def chat_stream(
+async def chat_stream(
     client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
     chat_request: schemas.ChatRequest,
-    db: Annotated[Session, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
 ):
     stmt = select(models.ChatSession).where(
         models.ChatSession.session_id == chat_request.session_id,
         models.ChatSession.user_id == current_user['user_id'],
     )
-    session = db.scalar(stmt)
+    session = await db.scalar(stmt)
     if not session:
         raise SessionNotFoundError()
 
     # 阶段一,数据库操作走全局处理器,返回标准的JSON错误
+    memory = await _load_memory(chat_request.session_id, db, app.state.memory_lock)
+    memory.add_message(role='user', content=chat_request.content)
     db.add(
         models.ChatMessage(
             session_id=chat_request.session_id, role='user', content=chat_request.content
         )
     )
-    db.commit()
+    try:
+        await db.commit()
+    except SQLAlchemyError:
+        session_memory.pop(chat_request.session_id, None)
+        raise
 
-    memory = _load_memory(chat_request.session_id, db)
-    memory.add_message(role='user', content=chat_request.content)
     # 阶段二,只做流式响应
     return StreamingResponse(
         chat_stream_generator(
             client=client,
             session_id=chat_request.session_id,
-            db=db,
             memory=memory,
         ),
         media_type='text/event-stream',
@@ -468,9 +475,9 @@ def chat_stream(
 
 
 @app.get('/api/sessions/{session_id}/messages')
-def list_messages(
+async def list_messages(
     session_id: str,
-    db: Annotated[Session, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
 ) -> list[schemas.ChatMessageResponse]:
     stmt = select(
@@ -479,7 +486,7 @@ def list_messages(
             models.ChatSession.user_id == current_user['user_id'],
         )
     )
-    if not db.scalar(stmt):
+    if not await db.scalar(stmt):
         raise SessionNotFoundError('会话不存在或无权访问')
 
     stmt = (
@@ -487,4 +494,4 @@ def list_messages(
         .where(models.ChatMessage.session_id == session_id)
         .order_by(models.ChatMessage.created_at)
     )
-    return [schemas.ChatMessageResponse.model_validate(m) for m in db.scalars(stmt).all()]
+    return [schemas.ChatMessageResponse.model_validate(m) for m in (await db.scalars(stmt)).all()]

@@ -2,11 +2,10 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
-from sqlalchemy.orm import Session
 
 from llm_app.core.context import reset_request_id, set_request_id
 from llm_app.core.exceptions import ExternalServiceError
@@ -74,7 +73,7 @@ async def test_normal_stream_yields_tokens_and_done(monkeypatch) -> None:
 
     saved: list[str] = []
 
-    def fake_save(db, session_id, content) -> bool:
+    async def fake_save(session_id, content) -> bool:
         saved.append(content)
         return True
 
@@ -86,7 +85,6 @@ async def test_normal_stream_yields_tokens_and_done(monkeypatch) -> None:
     gen = chat_stream_generator(
         client=Mock(spec=httpx.AsyncClient),
         session_id='test-01',
-        db=Mock(spec=Session),
         memory=memory,  # pyright: ignore[reportArgumentType]
     )
     chunks = [chunk async for chunk in gen]
@@ -135,7 +133,7 @@ async def test_upstream_error_emits_app_err_then_done(
     rid_token = set_request_id('rid-test-failed-001')
 
     # Mock 保存函数：return_value=True 模拟保存成功
-    mock_save = Mock(return_value=True)
+    mock_save = AsyncMock(return_value=True)
     # mock 配置返回哑对象
     mock_settings = Mock()
 
@@ -150,7 +148,6 @@ async def test_upstream_error_emits_app_err_then_done(
             gen = chat_stream_generator(
                 client=Mock(spec=httpx.AsyncClient),
                 session_id='test-01',
-                db=Mock(spec=Session),
                 memory=memory,  # pyright: ignore[reportArgumentType]
             )
             chunks = [chunk async for chunk in gen]
@@ -177,8 +174,8 @@ async def test_upstream_error_emits_app_err_then_done(
 
         mock_save.assert_called_once()
         saved_args = mock_save.call_args.args
-        assert saved_args[1] == 'test-01'
-        assert saved_args[2] == '部分'
+        assert saved_args[0] == 'test-01'
+        assert saved_args[1] == '部分'
         assert memory.added == [('assistant', '部分')]
 
         assert len(records) == 1
@@ -198,7 +195,7 @@ class HangingLlm:
 async def test_aclose_mid_stream_saves_partial_without_runtime_error(monkeypatch) -> None:
     saved: list[str] = []
 
-    def fake_save(db, session_id, content) -> bool:
+    async def fake_save(session_id, content) -> bool:
         saved.append(content)
         return True
 
@@ -208,7 +205,7 @@ async def test_aclose_mid_stream_saves_partial_without_runtime_error(monkeypatch
     monkeypatch.setattr(app_module, '_save_assistant_message', fake_save)
 
     memory = FakeMemory()
-    gen = chat_stream_generator(client=Mock(), session_id='s1', db=Mock(), memory=memory)  # pyright: ignore[reportArgumentType]
+    gen = chat_stream_generator(client=Mock(), session_id='s1', memory=memory)  # pyright: ignore[reportArgumentType]
     first = await gen.__anext__()
 
     assert 'event: token' in first
@@ -227,7 +224,7 @@ async def test_save_failure_logs_but_still_sends_done(monkeypatch, caplog) -> No
     # 5. 断言 caplog 有 ASSISTANT_MESSAGE_SAVE_FAILED
 
     rid_token = set_request_id('rid-test-failed-save')
-    mock_save = Mock(return_value=False)
+    mock_save = AsyncMock(return_value=False)
     mock_settings = Mock()
     caplog.set_level(logging.ERROR, logger='llm_app.server.app')
 
@@ -241,7 +238,6 @@ async def test_save_failure_logs_but_still_sends_done(monkeypatch, caplog) -> No
             gen = chat_stream_generator(
                 client=Mock(),
                 session_id='test-save-fail',
-                db=Mock(),
                 memory=memory,  # pyright: ignore[reportArgumentType]
             )
             chunks = [chunk async for chunk in gen]
@@ -254,13 +250,13 @@ async def test_save_failure_logs_but_still_sends_done(monkeypatch, caplog) -> No
             for r in caplog.records
             if r.name == 'llm_app.server.app' and r.levelno == logging.ERROR
         ]
-        print(records)
+
         assert [name for name, _ in events] == ['token', 'app_err', 'done']
         assert events[-1] == ('done', {})
 
         mock_save.assert_called()
         assert mock_save.return_value is False
-        assert mock_save.call_args.args[1:3] == ('test-save-fail', '部分')
+        assert mock_save.call_args.args[0:2] == ('test-save-fail', '部分')
 
         assert memory.added == []
 
@@ -283,7 +279,7 @@ class NoisyLlm:
 async def test_invalid_lines_are_skipped(monkeypatch) -> None:
     # TODO: 断言只有一条 token 和一条 done，且不抛异常
     mock_settings = Mock()
-    mock_save = Mock(return_value=True)
+    mock_save = AsyncMock(return_value=True)
 
     with (
         patch.object(app_module, 'get_settings', mock_settings),
@@ -293,7 +289,6 @@ async def test_invalid_lines_are_skipped(monkeypatch) -> None:
         gen = chat_stream_generator(
             client=Mock(),
             session_id='test-noise-json',
-            db=Mock(),
             memory=FakeMemory(),  # pyright: ignore[reportArgumentType]
         )
 
