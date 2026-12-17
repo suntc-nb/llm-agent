@@ -24,7 +24,7 @@
 | 配置 | pydantic-settings + `.env` |
 | HTTP 客户端 | httpx（异步、流式） |
 | 鉴权 | PyJWT + pwdlib(Argon2) |
-| 分词 | transformers（Phase 2 替换为启发式 TokenCounter） |
+| 分词 | 启发式 TokenCounter（不依赖模型分词器） |
 | 前端 | 原生 HTML / CSS / JavaScript |
 
 ## 目录结构
@@ -98,7 +98,7 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 
 **3. 上下文按 token 预算裁剪**
 
-直接按消息条数截断会让长消息挤爆模型上下文，按字符数又不准。这里用 bge-m3 的 tokenizer 精确计数，超出预算时从最早的对话开始丢弃。tokenizer 在服务启动阶段预热，避免首个请求承担加载开销。
+直接按消息条数截断会让长消息挤爆模型上下文，按字符数又不准。这里用启发式 TokenCounter 估算：中日韩字符约 1 token/字，其他字符约 4 字符/token，再乘安全系数，超出预算时从最早的对话开始丢弃。
 
 **4. 会话内存的双重检查重建**
 

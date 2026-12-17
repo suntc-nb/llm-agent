@@ -25,8 +25,6 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "pyjwt>=2.14.0",
     "sqlalchemy[asyncio]>=2.1.4",
-    "torch>=2.14.0",
-    "transformers>=5.17.0",
     "uvicorn>=0.54.0",
     "httpx>=0.28.1",
     "cachetools>=8.0.5",
@@ -36,6 +34,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "detect-secrets>=1.5.0",
+    "httpx2>=2.18.1",
     "ipywidgets>=8.1.9",
     "jupyterlab>=4.6.7",
     "pre-commit>=4.7.0",

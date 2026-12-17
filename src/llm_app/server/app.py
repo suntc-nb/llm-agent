@@ -46,7 +46,7 @@ from llm_app.server.exception_handlers import (
 )
 from llm_app.server.middleware import RequestContextMiddleware
 from llm_app.utils.common_class import CommonLlmApi
-from llm_app.utils.common_function import TokenSlidingChatMemory, warm_up_tokenizer
+from llm_app.utils.common_function import TokenSlidingChatMemory
 from llm_app.utils.sse import encode_event, extract_content, parse_data_line
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """管理应用级共享资源：共享 HTTP 客户端与 tokenizer 预热。
+    """管理应用级共享资源：共享 HTTP 客户端。
 
     AsyncClient 内部的连接池和异步原语会绑定到创建它的事件循环，
     因此必须在 lifespan 内创建/关闭，不能放在模块顶层。
@@ -76,13 +76,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         headers={'Accept-Encoding': 'identity'},
     )
     try:
-        try:
-            # 同步加载会阻塞事件循环，放到线程池执行；此时尚未开始接收请求。
-            await asyncio.to_thread(warm_up_tokenizer)
-        except (OSError, ValueError):
-            # 预热失败不应阻止服务启动，首个对话请求会重新尝试并暴露真实错误。
-            logger.warning('tokenizer 预热失败', exc_info=True)
-
         yield
     finally:
         # 在同一个事件循环内关闭，释放连接池中的 keep-alive 连接
@@ -308,7 +301,7 @@ async def _load_memory(
             .where(models.ChatMessage.session_id == session_id)
             .order_by(models.ChatMessage.created_at)
         )
-        memory = TokenSlidingChatMemory(max_total_tokens=4000)
+        memory = TokenSlidingChatMemory(max_total_tokens=64000)
         result = await db.scalars(stmt)
         for msg in result.all():
             memory.add_message(role=msg.role, content=msg.content)

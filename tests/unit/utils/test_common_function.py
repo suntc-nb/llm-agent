@@ -1,34 +1,33 @@
 import pytest
 
-from llm_app.utils import common_function
-from llm_app.utils.common_function import TokenSlidingChatMemory
+from llm_app.utils.common_function import TokenCounter, TokenSlidingChatMemory
 
 
-class FakeTokenizer:
+class FakeCounter(TokenCounter):
     """每个字符算一个 token，便于精确控制窗口边界。"""
 
-    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
-        return list(range(len(text)))
+    def count(self, text: str) -> int:
+        return len(text)
 
 
-@pytest.fixture(autouse=True)
-def fake_loader(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        common_function,
-        '_load_tokenizer',
-        lambda model_name: FakeTokenizer(),
+def make_memory(
+    max_total_tokens: int,
+    system_prompt: str | None = None,
+) -> TokenSlidingChatMemory:
+    return TokenSlidingChatMemory(
+        max_total_tokens=max_total_tokens, system_prompt=system_prompt, counter=FakeCounter()
     )
 
 
 def test_init_without_system_prompt() -> None:
-    memory = TokenSlidingChatMemory(max_total_tokens=10)
+    memory = make_memory(10)
     # TODO: system_msg is None；current_total_tokens == 0
     assert memory.system_msg is None
     assert memory.current_total_tokens == 0
 
 
 def test_init_with_system_prompt_counts_tokens() -> None:
-    memory = TokenSlidingChatMemory(max_total_tokens=10, system_prompt='sys')
+    memory = make_memory(10, system_prompt='sys')
     # TODO: system_msg.token_count == 3；current_total_tokens == 3
     assert memory.system_msg is not None
     assert memory.system_msg.token_count == 3
@@ -36,7 +35,7 @@ def test_init_with_system_prompt_counts_tokens() -> None:
 
 
 def test_add_message_and_get_messages() -> None:
-    memory = TokenSlidingChatMemory(max_total_tokens=10, system_prompt='sys')
+    memory = make_memory(10, system_prompt='sys')
     memory.add_message('user', 'hello')
 
     history = memory.get_messages()
@@ -48,7 +47,7 @@ def test_add_message_and_get_messages() -> None:
 
 
 def test_add_system_message_raises() -> None:
-    memory = TokenSlidingChatMemory(max_total_tokens=10)
+    memory = make_memory(10)
     # TODO: add_message('system', 'x') 抛 ValueError
     with pytest.raises(ValueError) as exc_info:
         memory.add_message('system', 'x')
@@ -57,7 +56,7 @@ def test_add_system_message_raises() -> None:
 
 
 def test_sliding_window_evicts_oldest_when_over_limit() -> None:
-    memory = TokenSlidingChatMemory(max_total_tokens=8, system_prompt='sys')
+    memory = make_memory(8, system_prompt='sys')
     memory.add_message('user', 'hello')  # 3 + 5 = 8，不裁剪
     memory.add_message('assistant', 'xx')  # 10 > 8，淘汰最旧的 user
 
@@ -68,3 +67,44 @@ def test_sliding_window_evicts_oldest_when_over_limit() -> None:
 
     assert [item['role'] for item in history] == ['system', 'assistant']
     assert memory.current_total_tokens == 5
+
+
+def test_memory_uses_default_token_counter() -> None:
+    memory = TokenSlidingChatMemory(max_total_tokens=100, system_prompt='你好')
+
+    assert memory.system_msg is not None
+    assert memory.system_msg.token_count == TokenCounter().count('你好')
+
+
+def test_token_counter_empty_text() -> None:
+    counter = TokenCounter()
+    assert counter.count('') == 0
+
+
+def test_token_counter_ascii_and_cjk() -> None:
+    counter = TokenCounter(safety_factor=1.0)
+
+    assert counter.count('hello') == 2
+    assert counter.count('你好') == 2
+    assert counter.count('你好hello') == 4
+
+
+def test_token_counter_applies_safety_factor() -> None:
+    counter = TokenCounter(safety_factor=1.1)
+
+    # 4 个 ASCII 字符 -> 基础 1 -> ceil(1.1) = 2
+    assert counter.count('abcd') == 2
+
+
+def test_token_counter_count_messages() -> None:
+    counter = TokenCounter(safety_factor=1.0)
+
+    total = counter.count_messages(
+        [
+            {'role': 'system', 'content': 'sys'},
+            {'role': 'user', 'content': 'hello'},
+        ]
+    )
+
+    # 每条消息 overhead=4：4+ceil(3/4)=5，4+ceil(5/4)=6，总计 11
+    assert total == 11
