@@ -21,6 +21,18 @@ class DBSettings(BaseSettings):
     )
 
 
+class RedisSettings(BaseSettings):
+    """Redis 连接配置。"""
+
+    redis_url: str
+    model_config = SettingsConfigDict(
+        env_file=ROOT_DIR / '.env',
+        extra='ignore',
+        env_file_encoding='utf-8',
+        env_prefix='',
+    )
+
+
 class AppSettings(BaseSettings):
     """应用级通用配置。
 

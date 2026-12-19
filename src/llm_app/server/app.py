@@ -10,13 +10,13 @@ from pathlib import Path
 from typing import Annotated
 
 import httpx
-from cachetools import TTLCache
 from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from redis.exceptions import RedisError
 from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,10 +33,11 @@ from llm_app.core.exceptions import (
     UserAlreadyExistsError,
 )
 from llm_app.core.logging import setup_logging
+from llm_app.core.redis import create_redis_client
 from llm_app.models import models
 from llm_app.schemas import schemas
 from llm_app.server.auth import create_access_token, encode_pwd, get_current_user, verify_pwd
-from llm_app.server.dependencies import get_http_client
+from llm_app.server.dependencies import get_http_client, get_session_store
 from llm_app.server.exception_handlers import (
     app_error_handler,
     http_exception_handler,
@@ -47,6 +48,7 @@ from llm_app.server.exception_handlers import (
 from llm_app.server.middleware import RequestContextMiddleware
 from llm_app.utils.common_class import CommonLlmApi
 from llm_app.utils.common_function import TokenSlidingChatMemory
+from llm_app.utils.session_memory import SESSION_MAX_TOTAL_TOKENS, SessionMemoryStore
 from llm_app.utils.sse import encode_event, extract_content, parse_data_line
 
 logger = logging.getLogger(__name__)
@@ -67,7 +69,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """
     # 日志入口
     setup_logging()
-    app.state.memory_lock = asyncio.Lock()
     # 超时按用途拆开：建连要快速失败，流式读取要允许模型长时间思考。
     app.state.http_client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0),
@@ -75,10 +76,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # 流式场景关闭压缩协商，避免压缩缓冲吞掉增量内容
         headers={'Accept-Encoding': 'identity'},
     )
+
+    app.state.redis = create_redis_client()
+    app.state.session_store = SessionMemoryStore(app.state.redis)
     try:
+        await app.state.redis.ping()
         yield
     finally:
         # 在同一个事件循环内关闭，释放连接池中的 keep-alive 连接
+        await app.state.redis.aclose()
         await app.state.http_client.aclose()
         await engine.dispose()
 
@@ -96,12 +102,6 @@ app.add_exception_handler(Exception, unhandled_exception_handler)
 # 挂载静态页面
 static_dir = Path(__file__).parent.parent / 'static'
 app.mount('/static', StaticFiles(directory=str(static_dir), html=True), name='static')
-
-# 内存缓存:session_id->TokenSlidingChatMemory
-# session_memory: dict[str, TokenSlidingChatMemory] = {}
-session_memory: TTLCache[str, TokenSlidingChatMemory] = TTLCache[str, TokenSlidingChatMemory](
-    maxsize=100, ttl=7200
-)
 
 
 @app.get('/docs', include_in_schema=False)
@@ -248,11 +248,33 @@ async def list_sessions(
     return [schemas.SessionResponse.model_validate(s) for s in sessions]
 
 
+async def _delete_session_memory(store: SessionMemoryStore, session_id: str) -> None:
+    """尽力删除 Redis 中的会话记忆，失败只记录日志。
+
+    Args:
+        store: 会话记忆存储。
+        session_id: 会话 ID。
+    """
+    try:
+        await store.delete(session_id)
+    except RedisError as exc:
+        logger.warning(
+            '删除会话记忆失败, session_id=%s',
+            session_id,
+            exc_info=exc,
+            extra={
+                'error_code': 'SESSION_MEMORY_DELETE_FAILED',
+                'session_id': session_id,
+            },
+        )
+
+
 @app.delete('/api/sessions/{session_id}')
 async def delete_session(
     session_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
+    store: Annotated[SessionMemoryStore, Depends(get_session_store)],
 ) -> dict:
     stmt = select(models.ChatSession).where(
         models.ChatSession.user_id == current_user['user_id'],
@@ -268,7 +290,7 @@ async def delete_session(
     await db.delete(session)
     await db.commit()
 
-    session_memory.pop(session_id, None)
+    await _delete_session_memory(store, session_id)
     return {
         'code': 0,
         'message': f'用户：{current_user["user_id"]}的会话：{session_name}已删除',
@@ -276,36 +298,41 @@ async def delete_session(
 
 
 async def _load_memory(
-    session_id: str, db: AsyncSession, lock: asyncio.Lock
+    session_id: str,
+    db: AsyncSession,
+    store: SessionMemoryStore,
 ) -> TokenSlidingChatMemory:
-    """获取会话内存；不存在时从数据库历史重建。
+    """获取会话记忆；Redis 未命中时从数据库历史重建。
 
     Args:
         session_id: 会话 ID。
         db: 异步数据库会话。
-        lock:
+        store: Redis 会话记忆存储。
 
     Returns:
         TokenSlidingChatMemory: 该会话的内存对象。
     """
-    memory = session_memory.get(session_id)
+    memory = await store.load(session_id)
     if memory is not None:
         return memory
-    async with lock:
+
+    async with store.lock(session_id):
         # 双重检查：等待锁期间可能已被其他请求创建
-        memory = session_memory.get(session_id)
+        memory = await store.load(session_id)
         if memory is not None:
             return memory
+
         stmt = (
             select(models.ChatMessage)
             .where(models.ChatMessage.session_id == session_id)
             .order_by(models.ChatMessage.created_at)
         )
-        memory = TokenSlidingChatMemory(max_total_tokens=64000)
+        memory = TokenSlidingChatMemory(max_total_tokens=SESSION_MAX_TOTAL_TOKENS)
         result = await db.scalars(stmt)
         for msg in result.all():
             memory.add_message(role=msg.role, content=msg.content)
-        session_memory[session_id] = memory
+
+        await store.save(session_id, memory)
     return memory
 
 
@@ -313,7 +340,7 @@ async def _save_assistant_message(
     session_id: str,
     content: str,
 ) -> bool:
-    """持久化 assistant 消息并同步内存，失败时由会话上下文自动回滚且不中断流。"""
+    """持久化 assistant 消息，失败时记录日志并返回 False。"""
     try:
         async with SessionLocal() as db:
             db.add(models.ChatMessage(session_id=session_id, role='assistant', content=content))
@@ -339,24 +366,19 @@ async def chat_stream_generator(
     client: httpx.AsyncClient,
     session_id: str,
     memory: TokenSlidingChatMemory,
+    store: SessionMemoryStore,
 ) -> AsyncGenerator[str, None]:
     """流式返回 LLM 回复，并在结束时持久化。
 
     Args:
+        client: 共享 HTTP 客户端。
         session_id: 会话 ID。
-        user_content: 用户本轮输入。
-        db: 数据库会话。
-        current_user: 当前登录用户信息。
+        memory: 会话记忆。
+        store: Redis 会话记忆存储。
 
     Yields:
         str: SSE 格式的事件数据。
     """
-    # 转移到sse外执行由全局处理处理异常
-    # db.add(models.ChatMessage(session_id=session_id, role='user', content=user_content))
-    # db.commit()
-
-    # memory = _load_memory(session_id, db)
-    # memory.add_message(role='user', content=user_content)
 
     llm = CommonLlmApi(get_settings(), temperature=0.7, top_p=0.9)
 
@@ -408,6 +430,19 @@ async def chat_stream_generator(
             save_status = await _save_assistant_message(session_id, assistant_content)
             if save_status:
                 memory.add_message(role='assistant', content=assistant_content)
+                try:
+                    await store.save(session_id, memory)
+                except RedisError as exc:
+                    logger.warning(
+                        '保存会话记忆到 Redis 失败, session_id=%s',
+                        session_id,
+                        exc_info=exc,
+                        extra={
+                            'request_id': get_request_id(),
+                            'error_code': 'SESSION_MEMORY_SAVE_FAILED',
+                            'session_id': session_id,
+                        },
+                    )
             else:
                 logger.error(
                     'assistant 消息保存失败!,session_id:%s',
@@ -428,6 +463,7 @@ async def chat_stream(
     chat_request: schemas.ChatRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[dict, Depends(get_current_user)],
+    store: Annotated[SessionMemoryStore, Depends(get_session_store)],
 ):
     stmt = select(models.ChatSession).where(
         models.ChatSession.session_id == chat_request.session_id,
@@ -438,7 +474,7 @@ async def chat_stream(
         raise SessionNotFoundError()
 
     # 阶段一,数据库操作走全局处理器,返回标准的JSON错误
-    memory = await _load_memory(chat_request.session_id, db, app.state.memory_lock)
+    memory = await _load_memory(chat_request.session_id, db, store)
     memory.add_message(role='user', content=chat_request.content)
     db.add(
         models.ChatMessage(
@@ -448,7 +484,12 @@ async def chat_stream(
     try:
         await db.commit()
     except SQLAlchemyError:
-        session_memory.pop(chat_request.session_id, None)
+        await _delete_session_memory(store, chat_request.session_id)
+        raise
+    try:
+        await store.save(chat_request.session_id, memory)
+    except RedisError:
+        await _delete_session_memory(store, chat_request.session_id)
         raise
 
     # 阶段二,只做流式响应
@@ -457,6 +498,7 @@ async def chat_stream(
             client=client,
             session_id=chat_request.session_id,
             memory=memory,
+            store=store,
         ),
         media_type='text/event-stream',
         headers={

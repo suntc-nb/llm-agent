@@ -108,3 +108,21 @@ def test_token_counter_count_messages() -> None:
 
     # 每条消息 overhead=4：4+ceil(3/4)=5，4+ceil(5/4)=6，总计 11
     assert total == 11
+
+
+def test_memory_dict_roundtrip() -> None:
+    memory = TokenSlidingChatMemory(
+        max_total_tokens=100,
+        system_prompt='sys',
+        counter=FakeCounter(),
+    )
+    memory.add_message('user', 'hello')
+
+    restored = TokenSlidingChatMemory.from_dict(
+        memory.to_dict(),
+        max_total_tokens=100,
+        counter=FakeCounter(),
+    )
+
+    assert restored.get_messages() == memory.get_messages()
+    assert restored.current_total_tokens == memory.current_total_tokens

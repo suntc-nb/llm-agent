@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from llm_app.core.config import AppSettings, DBSettings, get_settings
+from llm_app.core.config import AppSettings, DBSettings, RedisSettings, get_settings
 
 
 def test_app_settings_defaults() -> None:
@@ -51,3 +51,17 @@ def test_db_settings_requires_database_url(monkeypatch) -> None:
     monkeypatch.delenv('DATABASE_URL', raising=False)
     with pytest.raises(ValidationError):
         DBSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+
+def test_redis_settings_reads_url(monkeypatch) -> None:
+    url = 'redis://:secret@localhost:6379/0'
+    monkeypatch.setenv('REDIS_URL', url)
+    settings = RedisSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+    assert settings.redis_url == url
+
+
+def test_redis_settings_requires_url(monkeypatch) -> None:
+    monkeypatch.delenv('REDIS_URL', raising=False)
+    with pytest.raises(ValidationError):
+        RedisSettings(_env_file=None)  # pyright: ignore[reportCallIssue]

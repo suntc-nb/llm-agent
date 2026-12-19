@@ -1,7 +1,7 @@
 import logging
 import math
 from collections import deque
-from typing import Literal
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field
 
@@ -143,3 +143,43 @@ class TokenSlidingChatMemory:
     def clear_history(self) -> None:
         """清空对话历史，保留系统提示词"""
         self.history.clear()
+
+    def to_dict(self) -> dict[str, Any]:
+        """导出可 JSON 序列化的会话状态。
+
+        Returns:
+            dict[str, Any]: 包含 system 和 history 的字典。
+        """
+        return {
+            'system': self.system_msg.model_dump() if self.system_msg is not None else None,
+            'history': [item.model_dump() for item in self.history],
+        }
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any],
+        max_total_tokens: int,
+        counter: TokenCounter | None = None,
+    ) -> Self:
+        """从字典恢复会话记忆。
+
+        Args:
+            data: to_dict() 生成的字典。
+            max_total_tokens: 滑动窗口预算。
+            counter: 可选的自定义计数器。
+
+        Returns:
+            TokenSlidingChatMemory: 恢复后的会话记忆。
+        """
+        memory = cls(max_total_tokens=max_total_tokens, counter=counter)
+        system = data.get('system')
+        if isinstance(system, dict):
+            memory.system_msg = MessageItem.model_validate(system)
+
+        history = data.get('history')
+        if isinstance(history, list):
+            for item in history:
+                memory.history.append(MessageItem.model_validate(item))
+
+        return memory

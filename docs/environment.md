@@ -4,7 +4,7 @@
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `SQLITE_DATABASE_URL` | 空 | SQLite 连接串，Phase 1 迁移 PostgreSQL 后移除 |
+| `DATABASE_URL` | 空 | PostgreSQL 异步连接串，格式 `postgresql+asyncpg://user:pass@host:5432/db` |
 | `BIGMODEL_API_KEY` | 空 | 大模型 API 密钥 |
 | `BIGMODEL_ZAI_URL` | 空 | OpenAI 兼容接口地址 |
 | `BIGMODEL_MODEL_NAME` | 空 | 模型名称 |
@@ -17,13 +17,12 @@
 | `LOG_MAX_BYTES` | `10485760` | 单个日志文件最大字节数 |
 | `LOG_BACKUP_COUNT` | `5` | 轮转保留文件数 |
 | `LOG_REDACT` | `true` | 是否启用敏感信息脱敏 |
+| `REDIS_URL` | 空 | Redis 连接串，格式 `redis://:<password>@localhost:6379/0` |
 
 ## 后续阶段引入
 
 | 变量 | 阶段 | 说明 |
 |---|---|---|
-| `DATABASE_URL` | Phase 1 | PostgreSQL 异步连接串 |
-| `REDIS_URL` | Phase 3 | Redis 连接串 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Phase 7 | Alloy 的 OTLP 入口 |
 | `OTEL_SERVICE_NAME` | Phase 7 | 服务名，用于 trace 和指标标签 |
 | `GRAFANA_ADMIN_PASSWORD` | Phase 7 | Grafana 管理员密码 |

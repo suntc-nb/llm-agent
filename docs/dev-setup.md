@@ -1,3 +1,13 @@
+# 本地开发环境
+
+## 前置要求
+
+- Python 3.11 + uv
+- Docker Desktop 已启动
+
+## 启动 PostgreSQL
+
+```bash
 docker run -d \
   --name llm-postgres \
   -e POSTGRES_USER=llm \

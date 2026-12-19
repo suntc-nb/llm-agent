@@ -10,7 +10,7 @@
 - **多会话管理**：会话创建、列表、删除，历史消息按时间序拉取，消息级联删除
 - **流式对话**：SSE 逐块推送，前端边接收边渲染
 - **上下文管理**：按 token 数而非消息条数裁剪历史，超出预算时丢弃最早的对话
-- **会话内存缓存**：TTLCache 承载热会话，缓存未命中时从数据库历史重建
+- **会话记忆**：Redis 承载热会话并设置 TTL，未命中时从 PostgreSQL 历史重建
 - **结构化日志**：contextvars 贯穿 `request_id`，支持 `text` / `json` 两种输出格式
 - **离线 Swagger**：UI 资源本地化，不依赖 CDN，内网环境可用
 
@@ -20,7 +20,8 @@
 |---|---|
 | Web 框架 | FastAPI + Uvicorn |
 | ORM / 迁移 | SQLAlchemy 2.x + Alembic |
-| 数据库 | SQLite（Phase 1 迁移 PostgreSQL） |
+| 数据库 | PostgreSQL 16 + asyncpg |
+| 缓存 | Redis 7（redis.asyncio） |
 | 配置 | pydantic-settings + `.env` |
 | HTTP 客户端 | httpx（异步、流式） |
 | 鉴权 | PyJWT + pwdlib(Argon2) |
@@ -31,11 +32,11 @@
 
 ```
 src/llm_app/
-├── core/          配置、数据库连接、日志、请求上下文
+├── core/          配置、数据库连接、Redis 客户端、日志、请求上下文
 ├── models/        SQLAlchemy ORM 模型
 ├── schemas/       Pydantic 请求/响应模型
 ├── server/        应用入口、鉴权、依赖注入
-├── utils/         LLM 客户端封装、滑动窗口内存
+├── utils/         LLM 客户端封装、滑动窗口内存、会话记忆存储
 └── static/        前端页面、样式、脚本、本地 Swagger 资源
 alembic/           数据库迁移脚本
 ```
@@ -43,12 +44,15 @@ alembic/           数据库迁移脚本
 ## 快速开始
 
 ```bash
+# 0. 启动 PostgreSQL 与 Redis（需 Docker，详细步骤见 docs/dev-setup.md）
+bash scripts/start-redis.sh
+
 # 1. 安装依赖（使用 uv）
 uv sync
 
 # 2. 准备环境变量
 cp .env.example .env
-# 按需填写 BIGMODEL_API_KEY / SECRET_KEY 等字段
+# 填写 DATABASE_URL / REDIS_URL / BIGMODEL_API_KEY / SECRET_KEY 等字段
 
 # 3. 初始化数据库
 uv run alembic upgrade head
@@ -71,13 +75,14 @@ uv run ruff check src tests
 uv run pyright
 ```
 
-当前包含 74 个单元测试，覆盖率门槛为 80%，提交前由 pre-commit 自动执行 lint、格式化与密钥扫描。
+当前包含 95 个单元测试，覆盖率门槛为 80%，提交前由 pre-commit 自动执行 lint、格式化与密钥扫描。
 
 ## 环境变量
 
 | 变量 | 说明 |
 |---|---|
-| `SQLITE_DATABASE_URL` | SQLite 连接串 |
+| `DATABASE_URL` | PostgreSQL 异步连接串 |
+| `REDIS_URL` | Redis 连接串 |
 | `BIGMODEL_API_KEY` | 大模型 API 密钥 |
 | `BIGMODEL_ZAI_URL` | 模型服务地址（OpenAI 兼容接口） |
 | `BIGMODEL_MODEL_NAME` | 模型名称 |
@@ -100,9 +105,9 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 
 直接按消息条数截断会让长消息挤爆模型上下文，按字符数又不准。这里用启发式 TokenCounter 估算：中日韩字符约 1 token/字，其他字符约 4 字符/token，再乘安全系数，超出预算时从最早的对话开始丢弃。
 
-**4. 会话内存的双重检查重建**
+**4. 会话记忆的 Redis 缓存与双重检查重建**
 
-会话热数据放在带 TTL 的进程内缓存里；缓存未命中时加锁回源数据库重建，并在锁内二次检查，避免并发请求重复重建。
+会话热数据保存在 Redis，key 为 `session:{session_id}:messages`，TTL 默认 2 小时。读取顺序是 Redis → PostgreSQL；未命中时获取会话级 Redis 分布式锁，在锁内二次检查后从数据库重建历史并写回 Redis。assistant 消息落库成功后刷新 Redis；Redis 写入失败只记录日志，不中断 SSE 流。
 
 **5. 请求 ID 贯穿日志**
 
@@ -134,7 +139,7 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 ## 已知限制
 
 - **RAG 与 Agent 尚未集成**：当前只完成对话与流式链路。
-- **会话缓存为进程内实现**：多实例部署需替换为 Redis。
+- **Redis 故障未做运行时降级**：启动时会 `ping`，运行期间 Redis 不可用会导致相关请求失败。
 - **前端未做工程化**：原生 JS，无构建流程与组件拆分。
 - **测试以单元测试为主**：集成测试与端到端测试尚未覆盖。
 - **可观测性仅有日志**：指标与链路追踪将在 Phase 7 接入。

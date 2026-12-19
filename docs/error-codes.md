@@ -60,6 +60,8 @@
 |---|---|
 | `LLM_STREAM_FAILED` | 上游 LLM 流式调用失败 |
 | `ASSISTANT_MESSAGE_SAVE_FAILED` | assistant 消息落库失败 |
+| `SESSION_MEMORY_SAVE_FAILED` | 会话记忆写入 Redis 失败 |
+| `SESSION_MEMORY_DELETE_FAILED` | 会话记忆从 Redis 删除失败 |
 
 ## 约定
 

@@ -2,7 +2,7 @@
 
 ## 状态
 
-Accepted（Phase 3 落地）
+Accepted（Phase 3 已落地）
 
 ## 背景
 

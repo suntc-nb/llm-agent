@@ -35,7 +35,7 @@ flowchart LR
 2. Nginx 终止 TLS，把请求转发给 FastAPI。
 3. `RequestContextMiddleware` 生成或校验 `X-Request-ID`，写入日志上下文。
 4. 认证依赖解析 JWT，得到 `user_id`。
-5. 会话消息从 Redis 读取，必要时回填 PostgreSQL。
+5. 会话消息优先从 Redis 读取；未命中时从 PostgreSQL 重建并写回 Redis。
 6. 调用上游 LLM，SSE 流式返回；Nginx 对该路径关闭缓冲。
 7. 响应头回传 `X-Request-ID`，异常统一转换为错误响应。
 8. 请求结束后写入访问日志、指标和 trace。
@@ -50,12 +50,14 @@ flowchart LR
 
 ## 当前进度与目标差距
 
-| 能力 | 当前 | 目标 |
-|---|---|---|
-| 数据库 | SQLite 同步 | PostgreSQL + asyncpg |
-| 会话记忆 | 进程内 TTLCache | Redis |
-| 部署 | 本地 uvicorn | Docker Compose + Nginx |
-| CI/CD | 无 | GitHub Actions + SSH |
-| 可观测性 | 文件日志 | Metrics + Logs + Traces |
+## 当前进度
+
+| 能力 | 状态 |
+|---|---|
+| 数据库 | PostgreSQL + asyncpg（已完成） |
+| 会话记忆 | Redis（已完成） |
+| 部署 | 本地 uvicorn，目标 Docker Compose + Nginx |
+| CI/CD | 未开始，目标 GitHub Actions + SSH |
+| 可观测性 | 仅日志，目标 Metrics + Logs + Traces |
 
 相关决策见 [docs/adr/](adr/README.md)。

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
+from redis.exceptions import RedisError
 
 from llm_app.core.context import reset_request_id, set_request_id
 from llm_app.core.exceptions import ExternalServiceError
@@ -23,6 +24,24 @@ class FakeMemory:
 
     def add_message(self, role: str, content: str) -> None:
         self.added.append((role, content))
+
+
+class FakeStore:
+    def __init__(self) -> None:
+        self.saved: list[tuple[str, list[dict[str, str]]]] = []
+
+    async def save(self, session_id: str, memory) -> None:
+        self.saved.append((session_id, memory.get_messages()))
+
+
+class FailingStore:
+    async def save(self, session_id: str, memory) -> None:
+        raise RedisError('redis save failed')
+
+
+class FailingDeleteStore:
+    async def delete(self, session_id: str) -> None:
+        raise RedisError('redis delete failed')
 
 
 def decode_events(chunks: list[str]) -> list[tuple[str, dict]]:
@@ -82,10 +101,12 @@ async def test_normal_stream_yields_tokens_and_done(monkeypatch) -> None:
     monkeypatch.setattr(app_module, '_save_assistant_message', fake_save)
 
     memory = FakeMemory()
+    store = FakeStore()
     gen = chat_stream_generator(
         client=Mock(spec=httpx.AsyncClient),
         session_id='test-01',
         memory=memory,  # pyright: ignore[reportArgumentType]
+        store=store,  # pyright: ignore[reportArgumentType]
     )
     chunks = [chunk async for chunk in gen]
 
@@ -102,6 +123,9 @@ async def test_normal_stream_yields_tokens_and_done(monkeypatch) -> None:
     ]
     assert saved == ['hello']
     assert memory.added == [('assistant', 'hello')]
+
+    assert len(store.saved) == 1
+    assert store.saved[0][0] == 'test-01'
 
 
 class FailingLlm:
@@ -144,11 +168,13 @@ async def test_upstream_error_emits_app_err_then_done(
         caplog.at_level(logging.ERROR, logger='llm_app.server.app'),
     ):
         memory = FakeMemory()
+        store = FakeStore()
         try:
             gen = chat_stream_generator(
                 client=Mock(spec=httpx.AsyncClient),
                 session_id='test-01',
                 memory=memory,  # pyright: ignore[reportArgumentType]
+                store=store,  # pyright: ignore[reportArgumentType]
             )
             chunks = [chunk async for chunk in gen]
         finally:
@@ -205,7 +231,8 @@ async def test_aclose_mid_stream_saves_partial_without_runtime_error(monkeypatch
     monkeypatch.setattr(app_module, '_save_assistant_message', fake_save)
 
     memory = FakeMemory()
-    gen = chat_stream_generator(client=Mock(), session_id='s1', memory=memory)  # pyright: ignore[reportArgumentType]
+    store = FakeStore()
+    gen = chat_stream_generator(client=Mock(), session_id='s1', memory=memory, store=store)  # pyright: ignore[reportArgumentType]
     first = await gen.__anext__()
 
     assert 'event: token' in first
@@ -235,10 +262,12 @@ async def test_save_failure_logs_but_still_sends_done(monkeypatch, caplog) -> No
     ):
         try:
             memory = FakeMemory()
+            store = FakeStore()
             gen = chat_stream_generator(
                 client=Mock(),
                 session_id='test-save-fail',
                 memory=memory,  # pyright: ignore[reportArgumentType]
+                store=store,  # pyright: ignore[reportArgumentType]
             )
             chunks = [chunk async for chunk in gen]
         finally:
@@ -286,10 +315,12 @@ async def test_invalid_lines_are_skipped(monkeypatch) -> None:
         patch.object(app_module, 'CommonLlmApi', NoisyLlm),
         patch.object(app_module, '_save_assistant_message', mock_save),
     ):
+        store = FakeStore()
         gen = chat_stream_generator(
             client=Mock(),
             session_id='test-noise-json',
             memory=FakeMemory(),  # pyright: ignore[reportArgumentType]
+            store=store,  # pyright: ignore[reportArgumentType]
         )
 
         chunks = [chunk async for chunk in gen]
@@ -297,3 +328,44 @@ async def test_invalid_lines_are_skipped(monkeypatch) -> None:
         events = decode_events(chunks=chunks)
 
         assert [name for name, _ in events] == ['token', 'done']
+
+
+async def test_redis_save_failure_logs_but_still_sends_done(monkeypatch, caplog) -> None:
+    mock_save = AsyncMock(return_value=True)
+    caplog.set_level(logging.WARNING, logger='llm_app.server.app')
+
+    with (
+        patch.object(app_module, 'get_settings', return_value=Mock()),
+        patch.object(app_module, 'CommonLlmApi', NoisyLlm),
+        patch.object(app_module, '_save_assistant_message', mock_save),
+    ):
+        gen = chat_stream_generator(
+            client=Mock(),
+            session_id='test-redis-fail',
+            memory=FakeMemory(),  # pyright: ignore[reportArgumentType]
+            store=FailingStore(),  # pyright: ignore[reportArgumentType]
+        )
+        chunks = [chunk async for chunk in gen]
+
+    events = decode_events(chunks=chunks)
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == 'llm_app.server.app' and r.levelno == logging.WARNING
+    ]
+
+    assert [name for name, _ in events] == ['token', 'done']
+    assert any(getattr(r, 'error_code', None) == 'SESSION_MEMORY_SAVE_FAILED' for r in warnings)
+
+
+async def test_delete_session_memory_logs_on_redis_error(caplog) -> None:
+    caplog.set_level(logging.WARNING, logger='llm_app.server.app')
+
+    await app_module._delete_session_memory(
+        FailingDeleteStore(),  # pyright: ignore[reportArgumentType]
+        'test-del',
+    )
+
+    assert any(
+        getattr(r, 'error_code', None) == 'SESSION_MEMORY_DELETE_FAILED' for r in caplog.records
+    )
