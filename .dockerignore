@@ -1,0 +1,41 @@
+# 版本控制与本地环境
+.git
+.gitignore
+.gitattributes
+.venv/
+.python-version
+
+# 缓存与构建产物
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+build/
+dist/
+htmlcov/
+.coverage
+
+# 密钥与本地配置
+.env
+.env.*
+!.env.example
+
+# 运行/数据/日志
+data/
+logs/
+**/*.log
+
+# 文档、测试与开发工具（不进入镜像）
+docs/
+tests/
+scripts/
+.planning/
+.claude/
+.vscode/
+.pre-commit-config.yaml
+.secrets.baseline
+note.ipynb
+LLM_AGENT.code-workspace
+jsconfig.json

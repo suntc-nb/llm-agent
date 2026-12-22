@@ -40,6 +40,15 @@ flowchart LR
 7. 响应头回传 `X-Request-ID`，异常统一转换为错误响应。
 8. 请求结束后写入访问日志、指标和 trace。
 
+## 容器编排
+
+| 服务 | 作用 | 依赖与健康检查 |
+|---|---|---|
+| `postgres` | PostgreSQL 16 数据存储 | `pg_isready` |
+| `redis` | Redis 7 会话记忆 | `redis-cli ping` |
+| `migrate` | 一次性执行 `alembic upgrade head` | 等待 `postgres` 健康 |
+| `app` | FastAPI 应用 | 等待 `postgres`、`redis` 健康且 `migrate` 成功退出 |
+
 ## 三类遥测
 
 | 信号 | 产生方 | 采集方 | 存储 | 查询 |
@@ -48,15 +57,13 @@ flowchart LR
 | Logs | 应用 JSON 日志 | Alloy | Loki | Grafana |
 | Traces | OpenTelemetry SDK | Alloy | Tempo | Grafana |
 
-## 当前进度与目标差距
-
 ## 当前进度
 
 | 能力 | 状态 |
 |---|---|
 | 数据库 | PostgreSQL + asyncpg（已完成） |
 | 会话记忆 | Redis（已完成） |
-| 部署 | 本地 uvicorn，目标 Docker Compose + Nginx |
+| 部署 | Docker Compose（app + migrate + PostgreSQL + Redis）已完成；Nginx/TLS 待 Phase 5 |
 | CI/CD | 未开始，目标 GitHub Actions + SSH |
 | 可观测性 | 仅日志，目标 Metrics + Logs + Traces |
 

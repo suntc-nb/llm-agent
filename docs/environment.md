@@ -18,6 +18,11 @@
 | `LOG_BACKUP_COUNT` | `5` | 轮转保留文件数 |
 | `LOG_REDACT` | `true` | 是否启用敏感信息脱敏 |
 | `REDIS_URL` | 空 | Redis 连接串，格式 `redis://:<password>@localhost:6379/0` |
+| `POSTGRES_USER` | `llm` | Compose 中 PostgreSQL 用户 |
+| `POSTGRES_PASSWORD` | 空 | Compose 中 PostgreSQL 密码 |
+| `POSTGRES_DB` | `llm_agent` | Compose 中数据库名 |
+| `REDIS_PASSWORD` | 空 | Compose 中 Redis 口令 |
+`DATABASE_URL` / `REDIS_URL` 用于本地直接运行应用；Docker Compose 会用 `POSTGRES_*` 和 `REDIS_PASSWORD` 生成指向服务名 `postgres` / `redis` 的连接串并覆盖它们。
 
 ## 后续阶段引入
 

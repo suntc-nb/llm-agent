@@ -39,27 +39,43 @@ src/llm_app/
 ├── utils/         LLM 客户端封装、滑动窗口内存、会话记忆存储
 └── static/        前端页面、样式、脚本、本地 Swagger 资源
 alembic/           数据库迁移脚本
+compose.yaml       Docker Compose 编排
+Dockerfile         应用镜像构建
+scripts/           本地开发脚本
 ```
 
 ## 快速开始
 
-```bash
-# 0. 启动 PostgreSQL 与 Redis（需 Docker，详细步骤见 docs/dev-setup.md）
+### 方式一：Docker Compose（推荐）
+
+前置条件：Docker Desktop 已启动。
+
+- 1. 准备环境变量
+cp .env.example .env
+填写 POSTGRES_PASSWORD、REDIS_PASSWORD、SECRET_KEY、BIGMODEL_* 等字段
+
+- 2. 构建并启动全部服务
+docker compose up -d --build
+
+- 3. 确认服务状态
+docker compose ps -a
+
+### 方式二：本地测试启动（推荐）
+
+- 1. 启动 PostgreSQL 与 Redis（命令见 docs/dev-setup.md）
 bash scripts/start-redis.sh
 
-# 1. 安装依赖（使用 uv）
+- 2. 安装依赖
 uv sync
 
-# 2. 准备环境变量
+- 3. 准备环境变量，DATABASE_URL / REDIS_URL 指向 localhost
 cp .env.example .env
-# 填写 DATABASE_URL / REDIS_URL / BIGMODEL_API_KEY / SECRET_KEY 等字段
 
-# 3. 初始化数据库
+- 4. 初始化数据库
 uv run alembic upgrade head
 
-# 4. 启动服务
+- 5. 启动服务
 uv run uvicorn llm_app.server.app:app --reload
-```
 
 启动后访问：
 
@@ -83,6 +99,8 @@ uv run pyright
 |---|---|
 | `DATABASE_URL` | PostgreSQL 异步连接串 |
 | `REDIS_URL` | Redis 连接串 |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Compose 中 PostgreSQL 初始化与连接串拼接 |
+| `REDIS_PASSWORD` | Compose 中 Redis 口令与连接串拼接 |
 | `BIGMODEL_API_KEY` | 大模型 API 密钥 |
 | `BIGMODEL_ZAI_URL` | 模型服务地址（OpenAI 兼容接口） |
 | `BIGMODEL_MODEL_NAME` | 模型名称 |
@@ -113,12 +131,17 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 
 中间件为每个请求生成或读取 `X-Request-ID` 写入 contextvars，日志格式化器从中取值，一次请求的所有日志行可被串联检索。
 
+**6. 容器编排与一次性迁移**
+
+`compose.yaml` 编排 `postgres`、`redis`、`migrate`、`app` 四个服务。`migrate` 是一次性容器，执行 `alembic upgrade head` 后退出；`app` 通过 `service_completed_successfully` 等待迁移完成，并依赖 PostgreSQL/Redis 的健康检查。容器内日志设为 JSON 输出到 stdout，由 Docker 日志驱动收集，不写容器内文件。
+
 ## 文档
 
 - [系统架构](docs/architecture.md)
 - [架构决策记录](docs/adr/README.md)
 - [错误码目录](docs/error-codes.md)
 - [环境变量](docs/environment.md)
+- [本地开发环境](docs/dev-setup.md)
 
 ## 路线图
 
@@ -143,3 +166,4 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 - **前端未做工程化**：原生 JS，无构建流程与组件拆分。
 - **测试以单元测试为主**：集成测试与端到端测试尚未覆盖。
 - **可观测性仅有日志**：指标与链路追踪将在 Phase 7 接入。
+- **单实例部署**：当前仅运行一个 app 实例，Nginx 与 TLS 将在 Phase 5 接入。
