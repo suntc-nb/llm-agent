@@ -19,6 +19,7 @@
 | 层 | 选型 |
 |---|---|
 | Web 框架 | FastAPI + Uvicorn |
+| 反向代理 | Nginx（自签 TLS、SSE 代理） |
 | ORM / 迁移 | SQLAlchemy 2.x + Alembic |
 | 数据库 | PostgreSQL 16 + asyncpg |
 | 缓存 | Redis 7（redis.asyncio） |
@@ -41,7 +42,9 @@ src/llm_app/
 alembic/           数据库迁移脚本
 compose.yaml       Docker Compose 编排
 Dockerfile         应用镜像构建
-scripts/           本地开发脚本
+nginx/             Nginx 配置与证书挂载目录
+scripts/           本地开发脚本（含证书生成、Redis 启动）
+
 ```
 
 ## 快速开始
@@ -49,7 +52,7 @@ scripts/           本地开发脚本
 ### 方式一：Docker Compose（推荐）
 
 前置条件：Docker Desktop 已启动。
-
+```bash
 - 1. 准备环境变量
 cp .env.example .env
 填写 POSTGRES_PASSWORD、REDIS_PASSWORD、SECRET_KEY、BIGMODEL_* 等字段
@@ -59,9 +62,9 @@ docker compose up -d --build
 
 - 3. 确认服务状态
 docker compose ps -a
-
+```
 ### 方式二：本地测试启动（推荐）
-
+```bash
 - 1. 启动 PostgreSQL 与 Redis（命令见 docs/dev-setup.md）
 bash scripts/start-redis.sh
 
@@ -76,7 +79,7 @@ uv run alembic upgrade head
 
 - 5. 启动服务
 uv run uvicorn llm_app.server.app:app --reload
-
+```
 启动后访问：
 
 - 对话界面：`http://127.0.0.1:8000/static/index.html`
@@ -135,6 +138,10 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 
 `compose.yaml` 编排 `postgres`、`redis`、`migrate`、`app` 四个服务。`migrate` 是一次性容器，执行 `alembic upgrade head` 后退出；`app` 通过 `service_completed_successfully` 等待迁移完成，并依赖 PostgreSQL/Redis 的健康检查。容器内日志设为 JSON 输出到 stdout，由 Docker 日志驱动收集，不写容器内文件。
 
+**7. Nginx 反向代理与 SSE**
+
+Nginx 监听 80/443，80 统一 301 跳转 HTTPS，自签证书由 `scripts/gen_self_signed_cert.sh` 生成且不提交仓库。所有请求转发到容器网络内的 `app:8000`，`/api/chat/stream` 关闭 `proxy_buffering` 和 `gzip` 并把读写超时放宽到 300 秒，保证 SSE 逐块下发。应用容器只在 Compose 网络内暴露 8000，不向宿主机发布端口。
+
 ## 文档
 
 - [系统架构](docs/architecture.md)
@@ -166,4 +173,4 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 - **前端未做工程化**：原生 JS，无构建流程与组件拆分。
 - **测试以单元测试为主**：集成测试与端到端测试尚未覆盖。
 - **可观测性仅有日志**：指标与链路追踪将在 Phase 7 接入。
-- **单实例部署**：当前仅运行一个 app 实例，Nginx 与 TLS 将在 Phase 5 接入。
+- **单实例部署**：当前运行单个 app 实例，Nginx 与自签 TLS 已接入；多实例与自动扩缩容留待后续。

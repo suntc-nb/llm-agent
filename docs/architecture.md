@@ -47,7 +47,8 @@ flowchart LR
 | `postgres` | PostgreSQL 16 数据存储 | `pg_isready` |
 | `redis` | Redis 7 会话记忆 | `redis-cli ping` |
 | `migrate` | 一次性执行 `alembic upgrade head` | 等待 `postgres` 健康 |
-| `app` | FastAPI 应用 | 等待 `postgres`、`redis` 健康且 `migrate` 成功退出 |
+| `app` | FastAPI 应用，仅在内部网络暴露 8000 | 等待 `postgres`、`redis` 健康且 `migrate` 成功退出 |
+| `nginx` | TLS 终止与反向代理，80 跳转 443 | 等待 `app` 健康 |
 
 ## 三类遥测
 
@@ -63,7 +64,7 @@ flowchart LR
 |---|---|
 | 数据库 | PostgreSQL + asyncpg（已完成） |
 | 会话记忆 | Redis（已完成） |
-| 部署 | Docker Compose（app + migrate + PostgreSQL + Redis）已完成；Nginx/TLS 待 Phase 5 |
+| 部署 | Nginx（自签 TLS）+ Docker Compose（已完成） |
 | CI/CD | 未开始，目标 GitHub Actions + SSH |
 | 可观测性 | 仅日志，目标 Metrics + Logs + Traces |
 

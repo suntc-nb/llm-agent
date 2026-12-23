@@ -42,6 +42,7 @@
 | `.env.example` | 变量模板，敏感字段留空 | 是 |
 | `.env` | 本地开发配置 | 否 |
 | `.env.production` | VM 生产配置 | 否 |
+| `nginx/certs/` | 本地自签证书与私钥 | 否 |
 
 ## 安全规则
 

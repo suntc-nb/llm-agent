@@ -39,3 +39,6 @@ scripts/
 note.ipynb
 LLM_AGENT.code-workspace
 jsconfig.json
+
+# Nginx 配置与证书不进入应用镜像
+nginx/
