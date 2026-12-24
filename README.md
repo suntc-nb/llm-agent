@@ -1,5 +1,7 @@
 # LLM Agent Chat
 
+[![CI](https://github.com/suntc-nb/llm-agent/actions/workflows/ci.yaml/badge.svg)](https://github.com/suntc-nb/llm-agent/actions/workflows/ci.yaml)
+
 基于 FastAPI 的多会话大模型对话应用，实现用户鉴权、会话持久化、SSE 流式响应与基于 token 预算的上下文管理。
 
 后端以分层结构组织（core / models / schemas / server / utils），前端为无框架的原生 JS，整体不依赖任何前端构建工具。
@@ -44,6 +46,7 @@ compose.yaml       Docker Compose 编排
 Dockerfile         应用镜像构建
 nginx/             Nginx 配置与证书挂载目录
 scripts/           本地开发脚本（含证书生成、Redis 启动）
+.github/workflows/ GitHub Actions CI
 
 ```
 
@@ -52,35 +55,53 @@ scripts/           本地开发脚本（含证书生成、Redis 启动）
 ### 方式一：Docker Compose（推荐）
 
 前置条件：Docker Desktop 已启动。
-```bash
-- 1. 准备环境变量
-cp .env.example .env
-填写 POSTGRES_PASSWORD、REDIS_PASSWORD、SECRET_KEY、BIGMODEL_* 等字段
 
-- 2. 构建并启动全部服务
+```bash
+# 1. 准备环境变量
+cp .env.example .env
+# 填写 POSTGRES_PASSWORD、REDIS_PASSWORD、SECRET_KEY、BIGMODEL_* 等字段
+
+# 2. 生成本地自签证书
+bash scripts/gen_self_signed_cert.sh
+
+# 3. 构建并启动全部服务
 docker compose up -d --build
 
-- 3. 确认服务状态
+# 4. 确认服务状态
 docker compose ps -a
 ```
-### 方式二：本地测试启动（推荐）
+
+启动后访问（自签证书会有浏览器警告，选择继续访问）：
+
+- 对话界面：`https://localhost/static/index.html`
+- 接口文档：`https://localhost/docs`
+
+停止并保留数据：
+
 ```bash
-- 1. 启动 PostgreSQL 与 Redis（命令见 docs/dev-setup.md）
+docker compose down
+```
+
+### 方式二：本地进程（开发调试）
+
+```bash
+# 1. 启动 PostgreSQL 与 Redis（命令见 docs/dev-setup.md）
 bash scripts/start-redis.sh
 
-- 2. 安装依赖
+# 2. 安装依赖
 uv sync
 
-- 3. 准备环境变量，DATABASE_URL / REDIS_URL 指向 localhost
+# 3. 准备环境变量，DATABASE_URL / REDIS_URL 指向 localhost
 cp .env.example .env
 
-- 4. 初始化数据库
+# 4. 初始化数据库
 uv run alembic upgrade head
 
-- 5. 启动服务
+# 5. 启动服务
 uv run uvicorn llm_app.server.app:app --reload
 ```
-启动后访问：
+
+本地进程模式访问：
 
 - 对话界面：`http://127.0.0.1:8000/static/index.html`
 - 接口文档：`http://127.0.0.1:8000/docs`
@@ -95,6 +116,17 @@ uv run pyright
 ```
 
 当前包含 95 个单元测试，覆盖率门槛为 80%，提交前由 pre-commit 自动执行 lint、格式化与密钥扫描。
+
+## 持续集成
+
+工作流定义在 [.github/workflows/ci.yaml](.github/workflows/ci.yaml)，在 push 到 `main`、指向 `main` 的 Pull Request 以及手动触发时运行。
+
+| Job | 内容 |
+|---|---|
+| `Lint, type check and tests` | `ruff check`、`ruff format --check`、`pyright`、`pytest --cov` |
+| `Build Docker image` | 质量检查通过后构建 Docker 镜像，验证 Dockerfile |
+
+CI 使用占位环境变量，不依赖本地 `.env`，也不包含任何真实密钥。建议在 GitHub 仓库 Settings → Branches 为 `main` 添加保护规则，把上述两个 job 设为合并前必须通过的检查。
 
 ## 环境变量
 

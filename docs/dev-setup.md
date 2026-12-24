@@ -16,19 +16,25 @@ bash scripts/gen_self_signed_cert.sh
 
 docker compose up -d --build
 docker compose ps -a
+```
 
-服务说明
-- postgres：PostgreSQL 16，仅绑定 127.0.0.1:5432
-- redis：Redis 7，仅绑定 127.0.0.1:6379
-- migrate：一次性执行 alembic upgrade head 后退出
-- app：FastAPI，只在 Compose 网络内暴露 8000
-- nginx：监听 80/443，80 跳转 HTTPS，代理到 app:8000，SSE 路径关闭缓冲
+服务说明：
 
-访问 https://localhost/static/index.html。自签证书需要手动信任，或在浏览器中选择继续访问。命令行测试需要加 -k：
+- `postgres`：PostgreSQL 16，仅绑定 `127.0.0.1:5432`
+- `redis`：Redis 7，仅绑定 `127.0.0.1:6379`
+- `migrate`：一次性执行 `alembic upgrade head` 后退出
+- `app`：FastAPI，只在 Compose 网络内暴露 8000
+- `nginx`：监听 80/443，80 跳转 HTTPS，代理到 `app:8000`，SSE 路径关闭缓冲
 
+访问 `https://localhost/static/index.html`。自签证书需要手动信任，或在浏览器中选择继续访问。命令行测试需要加 `-k`：
+
+```bash
 curl -k https://localhost/api/health
+```
 
-### 常用命令
+常用命令：
+
+```bash
 docker compose logs -f app
 docker compose logs nginx
 docker compose logs migrate
@@ -37,10 +43,13 @@ docker compose down          # 停止，保留数据卷
 docker compose down -v       # 停止并清空数据（谨慎）
 ```
 
+> Compose 栈占用 80/443/5432/6379，不能与方式二同时运行。
+
 ## 方式二：本地进程调试
 
+### 启动 PostgreSQL
+
 ```bash
-启动 PostgreSQL
 docker run -d \
   --name llm-postgres \
   -e POSTGRES_USER=llm \
@@ -50,11 +59,19 @@ docker run -d \
   -v llm_pgdata:/var/lib/postgresql/data \
   --restart unless-stopped \
   postgres:16
+```
 
-启动 Redis
+### 启动 Redis
+
+```bash
 bash scripts/start-redis.sh
+```
 
-初始化并启动
+脚本默认本地口令为 `redis_dev_pwd`，可通过环境变量 `REDIS_PASSWORD` 覆盖。
+
+### 初始化并启动
+
+```bash
 cp .env.example .env
 # DATABASE_URL=postgresql+asyncpg://llm:<local-dev-password>@localhost:5432/llm_agent
 # REDIS_URL=redis://:<redis-password>@localhost:6379/0
@@ -63,7 +80,6 @@ cp .env.example .env
 uv sync
 uv run alembic upgrade head
 uv run uvicorn llm_app.server.app:app --reload
-
-本地进程模式直接访问 http://127.0.0.1:8000。
-
 ```
+
+本地进程模式直接访问 `http://127.0.0.1:8000`。

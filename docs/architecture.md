@@ -65,7 +65,7 @@ flowchart LR
 | 数据库 | PostgreSQL + asyncpg（已完成） |
 | 会话记忆 | Redis（已完成） |
 | 部署 | Nginx（自签 TLS）+ Docker Compose（已完成） |
-| CI/CD | 未开始，目标 GitHub Actions + SSH |
+| CI/CD | CI（GitHub Actions：lint/type/test/docker build）已完成；SSH 自动部署待 Phase 8 |
 | 可观测性 | 仅日志，目标 Metrics + Logs + Traces |
 
 相关决策见 [docs/adr/](adr/README.md)。
