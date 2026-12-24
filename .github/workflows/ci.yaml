@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 仅用于模块导入阶段的配置校验，不会连接真实服务
+  DATABASE_URL: postgresql+asyncpg://llm:llm@localhost:5432/llm_agent
+  REDIS_URL: redis://localhost:6379/0
+  SECRET_KEY: ci-only-test-secret-key-not-for-production
+  BIGMODEL_API_KEY: ci-test-key
+  BIGMODEL_ZAI_URL: http://example.test
+  BIGMODEL_MODEL_NAME: test-model
+
+jobs:
+  quality:
+    name: Lint, type check and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.14.0"
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install
+
+      - name: Install dependencies
+        run: uv sync --locked --dev
+
+      - name: Ruff lint
+        run: uv run ruff check src tests
+
+      - name: Ruff format
+        run: uv run ruff format --check src tests
+
+      - name: Pyright
+        run: uv run pyright
+
+      - name: Pytest
+        run: uv run pytest --cov=src/llm_app --cov-report=term-missing
+
+  docker:
+    name: Build Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: quality
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: llm-agent:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
