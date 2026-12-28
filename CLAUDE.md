@@ -19,7 +19,7 @@
 ## 函数注解与 docstring 规范（强制）
 
 所有函数必须采用 Google 风格完整注解参数类型与返回值类型，编写文档字符串
-示例:
+- 示例:
 ```python
 def build_headers(token: str, *, timeout: float = 30.0) -> dict[str, str]:
     """构造上游模型请求头。
@@ -33,11 +33,16 @@ def build_headers(token: str, *, timeout: float = 30.0) -> dict[str, str]:
     """
 ```
 
+## 版本与镜像选型
+
+- 默认选择当前最新稳定版，并在配置中锁定精确版本号，禁止使用 `latest` 标签。
+- 若因兼容性、网络或已知问题使用较旧版本，必须明确说明原因、依据和升级条件，不得仅因“确定该版本存在”而默认选用旧版。
+
 ## Git 操作约定
 
 - 本项目的 git 操作（`add`、`commit`、`push`、`merge`、分支切换等）一律由我本人执行，你只提供命令和提交信息，不直接运行任何 git 命令。
 - commit 信息使用中文，保留 Conventional Commits 格式 `<type>(<scope>): <中文 subject>`，标题不超过 50 字。
-命令示例:
+- 示例:
 ```bash
 git commit -m "$(cat <<'EOF'
 docs(docs): 记录CI工作流和修复安装
