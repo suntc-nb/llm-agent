@@ -14,7 +14,7 @@ def test_app_settings_defaults() -> None:
     settings = AppSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
 
     assert settings.log_level == 'INFO'
-    assert settings.log_format == 'text'
+    assert settings.log_format == 'json'
     assert settings.log_file == ''
 
 
