@@ -16,6 +16,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+from opentelemetry.instrumentation.redis import RedisInstrumentor
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel
 from redis.exceptions import RedisError
@@ -38,6 +42,7 @@ from llm_app.core.exceptions import (
 from llm_app.core.logging import setup_logging
 from llm_app.core.metrics import METRICS, render_metrics
 from llm_app.core.redis import create_redis_client
+from llm_app.core.tracing import setup_tracing
 from llm_app.models import models
 from llm_app.schemas import schemas
 from llm_app.server.auth import create_access_token, encode_pwd, get_current_user, verify_pwd
@@ -92,6 +97,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await app.state.redis.aclose()
         await app.state.http_client.aclose()
         await engine.dispose()
+        if app.state.tracer_provider is not None:
+            app.state.tracer_provider.shutdown()
 
 
 app = FastAPI(title='LLM Chat Server', lifespan=lifespan, docs_url=None)
@@ -99,6 +106,23 @@ app = FastAPI(title='LLM Chat Server', lifespan=lifespan, docs_url=None)
 app.add_middleware(RequestContextMiddleware)
 # 注册中间件,处理metrics上报指标
 app.add_middleware(MetricsMiddleware)
+# 注册tracer和instrumentor
+tracer_provider = setup_tracing()
+app.state.tracer_provider = tracer_provider
+
+if tracer_provider is not None:
+    # 添加app埋点
+    FastAPIInstrumentor.instrument_app(
+        app,
+        tracer_provider=tracer_provider,
+        excluded_urls='/metrics,/api/health',
+        exclude_spans=['send', 'receive'],
+    )
+    # 添加httpx客户端埋点
+    HTTPXClientInstrumentor().instrument(tracer_provider=tracer_provider)
+    # 添加SQLAlchemy埋点
+    SQLAlchemyInstrumentor().instrument(tracer_provider=tracer_provider, engine=engine.sync_engine)
+    RedisInstrumentor().instrument(tracer_provider=tracer_provider)
 # 注册异常处理handlers
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)

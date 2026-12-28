@@ -80,3 +80,16 @@ class AuthSettings(BaseSettings):
         env_prefix='',  # 沿用现有 SECRET_KEY / ALGORITHM / TOKEN_EXPIRE_TIME
         extra='ignore',
     )
+
+
+class TelemetrySettings(BaseSettings):
+    """可观测性配置。"""
+
+    otel_service_name: str = 'llm-agent'
+    otel_traces_exporter: Literal['none', 'console', 'otlp'] = 'none'
+    otel_exporter_otlp_endpoint: str = ''
+    model_config = SettingsConfigDict(
+        env_file=ROOT_DIR / '.env',
+        env_prefix='',
+        extra='ignore',
+    )
