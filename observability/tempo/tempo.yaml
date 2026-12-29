@@ -1,0 +1,76 @@
+# ============================================================
+# Tempo 3.1.2 生产级配置模板（单体模式 / 本地存储）
+# 适用场景：单机部署、开发/测试环境、或无法接入对象存储的中小规模生产
+# 注意：官方推荐生产使用对象存储（S3/GCS/Azure），本地存储仅建议用于
+#       评估、开发或磁盘容量可控的场景 [citation:4][citation:14]
+# ============================================================
+
+# ---------- 全局目标 ----------
+# target: all 表示单体模式，所有组件跑在一个进程里，不需要 Kafka
+# 这是 Tempo 的默认值，适合运维简单优先于独立扩展的场景 [citation:4]
+target: all
+
+# ---------- HTTP / gRPC 服务端口 ----------
+server:
+  # HTTP API 端口，Grafana 查询 trace、/ready 健康检查都走这个端口
+  http_listen_port: 3200
+
+  # gRPC 端口，用于内部组件通信（单体模式下也用于部分 API）
+  # 如果只通过 HTTP 对外提供服务，这个端口可以不暴露 [citation:2]
+  grpc_listen_port: 9095
+
+# ---------- 内存自动限制（生产强烈建议开启）----------
+# 让 Tempo 根据容器内存限制自动设置 Go 的 GOMEMLIMIT
+# 不开启的话，Go 运行时可能不知道容器内存上限，导致 OOM
+# 单体模式下 live-store 的 trace 缓冲、querier 并发作业、worker 块合并
+# 都共享同一块内存池，内存压力较大 [citation:4][citation:8]
+memory:
+  automemlimit_enabled: true
+
+# ---------- Distributor：接收器配置 ----------
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        # OTLP gRPC 接收端，OpenTelemetry Collector 或 SDK 通过这个端口推送 trace
+        # 生产环境只启用你实际需要的协议，减少攻击面 [citation:10]
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+        # OTLP HTTP 接收端，适用于不支持 gRPC 的客户端
+        http:
+          endpoint: 0.0.0.0:4318
+
+# ---------- 存储配置 ----------
+storage:
+  trace:
+    # backend: local 表示使用本地磁盘存储 trace block
+    # 官方明确：生产环境推荐对象存储，local 仅适合开发/测试 [citation:4][citation:14]
+    backend: local
+
+    local:
+      # 最终压缩后的 trace block 存放目录
+      # 这些 block 是查询的实际数据来源，会持续累积直到超过保留期
+      path: /var/tempo/blocks
+
+    wal:
+      # Write-Ahead Log 目录
+      # trace 数据先写 WAL 保证崩溃不丢，然后再切块压缩到 local.path
+      # 单体模式下崩溃最多丢失内存中约 30 秒的 trace，WAL 保护的是
+      # 已经落盘但尚未完成切块的数据 [citation:3]
+      path: /var/tempo/wal
+
+# ---------- 压缩与保留期（生产必须显式配置）----------
+# 你原来的配置没有这一段，这是最大的缺口
+# Tempo 3.1 的默认 block_retention 是 336h（14 天），本地磁盘会一直
+# 累积数据直到超过这个期限。测试环境 14 天也可能占满磁盘 [citation:3][citation:14]
+backend_worker:
+  compaction:
+    # 显式设置保留期。根据磁盘容量和每日 trace 摄入量估算
+    # 示例：48h 适合测试环境；生产本地盘建议 168h（7天）并配合磁盘监控 [citation:8]
+    block_retention: 48h
+
+# ---------- 关闭用量上报 ----------
+# 不向 Grafana Labs 发送使用统计，生产环境通常关闭以减少外部通信
+usage_report:
+  reporting_enabled: false

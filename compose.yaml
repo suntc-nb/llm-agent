@@ -104,6 +104,9 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       LOG_FILE: ""
       LOG_FORMAT: json
+      OTEL_SERVICE_NAME: llm-agent
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
     expose:
       - "8000"
     mem_limit: 1g
@@ -231,10 +234,54 @@ services:
     networks:
       - backend
 
+  tempo:
+    image: grafana/tempo:3.1.2
+    restart: unless-stopped
+    command: [ "-target=all", "-config.file=/etc/tempo.yaml" ]
+    volumes:
+      - ./observability/tempo/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - backend
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    restart: unless-stopped
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy_data:/var/lib/alloy
+    ports:
+      - "127.0.0.1:12345:12345"
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - backend
+
 volumes:
   pg_data:
   redis_data:
   prometheus_data:
+  tempo_data:
+  alloy_data:
 
 networks:
   backend:

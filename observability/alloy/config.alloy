@@ -1,0 +1,55 @@
+// ============================================================
+// Alloy 1.23 OTLP 接收 → 批处理 → Tempo 转发
+// 适用场景：单机或小规模生产，trace 经 Alloy 汇聚后发往 Tempo
+// ============================================================
+
+otelcol.receiver.otlp "default" {
+  // gRPC 接收端：默认监听 0.0.0.0:4317
+  // 生产环境若只允许内网访问，应改为具体内网 IP，而非 0.0.0.0
+  grpc {
+    endpoint = "0.0.0.0:4317"
+    // include_metadata = true  // 需要传递租户/认证元数据时开启
+  }
+
+  // HTTP 接收端：默认监听 0.0.0.0:4318
+  // 若所有客户端都走 gRPC，可移除整个 http 块以减少暴露面
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+
+  output {
+    traces = [otelcol.processor.batch.default.input]
+  }
+}
+
+otelcol.processor.batch "default" {
+  // 触发发送的 span 数量阈值（默认 2000）
+  // 达到此数量即发送，不等待 timeout
+  send_batch_size = 2000
+
+  // 单批最大 span 数（默认 3000）
+  // 防止突发流量产生超大请求，超出部分顺延到下一批
+  send_batch_max_size = 3000
+
+  // 最长等待时间（默认 200ms）
+  // 即使未达到 send_batch_size，超时后也会发送
+  timeout = "200ms"
+
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    // Tempo 的 OTLP gRPC 端点
+    // 注意：这是 Tempo 的 distributor 接收端口（4317），不是查询端口（3200）
+    endpoint = "tempo:4317"
+
+    // 内网通信，跳过 TLS 验证
+    // 生产环境若 Tempo 启用了 TLS，应移除 insecure 并配置 ca_pem
+    tls {
+      insecure = true
+    }
+  }
+}

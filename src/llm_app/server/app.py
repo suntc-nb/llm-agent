@@ -122,6 +122,7 @@ if tracer_provider is not None:
     HTTPXClientInstrumentor().instrument(tracer_provider=tracer_provider)
     # 添加SQLAlchemy埋点
     SQLAlchemyInstrumentor().instrument(tracer_provider=tracer_provider, engine=engine.sync_engine)
+    # 添加Redis埋点
     RedisInstrumentor().instrument(tracer_provider=tracer_provider)
 # 注册异常处理handlers
 app.add_exception_handler(AppError, app_error_handler)

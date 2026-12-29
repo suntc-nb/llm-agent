@@ -83,14 +83,6 @@ def setup_tracing(settings: TelemetrySettings | None = None) -> TracerProvider |
     """
     global _initialized, _provider
 
-    # TODO: 1. 如果 _initialized 已经为 True，直接返回 _provider
-    # TODO: 2. settings = settings or TelemetrySettings()
-    # TODO: 3. provider = build_tracer_provider(settings)
-    # TODO: 4. 如果 provider 不是 None，调用 trace.set_tracer_provider(provider)
-    # TODO: 5. 把 provider 存入 _provider，把 _initialized 设为 True
-    # TODO: 6. 打一条 info 日志（说明追踪开启还是关闭，不要打印敏感配置）
-    # TODO: 7. 返回 provider
-
     if _initialized:
         return _provider
 
