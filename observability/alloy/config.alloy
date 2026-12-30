@@ -53,3 +53,62 @@ otelcol.exporter.otlp "tempo" {
     }
   }
 }
+
+// ============ Logs: Docker containers -> Alloy -> Loki ============
+// 模块：Docker 服务发现
+// 作用：连接 Docker，自动发现容器，筛选出属于 llm-agent 项目的容器
+discovery.docker "containers" {
+  // Docker 通信套接字，Alloy 通过它拿到容器元信息
+  host = "unix:///var/run/docker.sock"
+  // 每 15 秒刷新一次容器列表，新增/销毁容器自动感知
+  refresh_interval = "15s"
+
+  // 过滤规则：只保留带指定 compose 项目标签的容器
+  filter {
+    name = "label"
+    // compose 会自动给容器打上 com.docker.compose.project 标签
+    values = ["com.docker.compose.project=llm-agent"]
+  }
+}
+
+// 模块：标签重定义（relabel）
+// 作用：从 Docker 自带的元标签里提取信息，改成我们方便查询的标签
+discovery.relabel "docker_logs" {
+  targets = []
+
+  rule {
+    // 来源：docker 元标签，对应 compose 里 service 名称（app / prometheus / loki 等）
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    // 输出新标签 service，后面查询日志可以用 service="app" 过滤
+    target_label  = "service"
+  }
+
+  rule {
+    // 来源：容器原始名称，格式一般是 /llm-agent-app-1
+    source_labels = ["__meta_docker_container_name"]
+    // 正则：去掉最前面的斜杠，保存干净的容器名
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+// 模块：Loki 日志源，读取容器 stdout / stderr
+// 作用：真正采集容器控制台输出日志，应用上面的标签规则，转发到写入器
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  // 使用上面 discovery 发现出来的容器列表作为采集目标
+  targets       = discovery.docker.containers.targets
+  // 应用前面写好的 relabel 标签规则
+  relabel_rules = discovery.relabel.docker_logs.rules
+  // 采集完成后，日志转发给 loki.write.local 的接收端
+  forward_to    = [loki.write.local.receiver]
+}
+
+// 模块：Loki 写入客户端
+// 作用：把收到的日志，通过 HTTP push 接口发给 Loki 服务
+loki.write "local" {
+  endpoint {
+    // 服务名 loki 在 compose 网络内可解析；路径和 loki 配置 path_prefix: /loki 匹配
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -264,9 +264,29 @@ services:
     volumes:
       - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - alloy_data:/var/lib/alloy
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     ports:
       - "127.0.0.1:12345:12345"
     mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - backend
+
+  loki:
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    command: [ "-config.file=/etc/loki/loki.yaml" ]
+    volumes:
+      - ./observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki_data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    mem_limit: 384m
     cpus: 0.5
     logging:
       driver: json-file
@@ -282,6 +302,7 @@ volumes:
   prometheus_data:
   tempo_data:
   alloy_data:
+  loki_data:
 
 networks:
   backend:
