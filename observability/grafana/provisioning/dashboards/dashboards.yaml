@@ -1,0 +1,13 @@
+apiVersion: 1
+
+# 仪表盘提供器配置：让 Grafana 从本地文件加载仪表盘
+providers:
+  - name: llm-agent          # 这个 provider 的内部名称，区分多个仪表盘源
+    orgId: 1                 # 组织 ID，默认 Grafana 第一个组织就是 1
+    folder: LLM Agent        # 在 Grafana 侧边栏里，仪表盘归入这个文件夹名称
+    type: file               # 类型：从文件系统读取 dashboard json
+    disableDeletion: false   # 设为 false：在 Grafana UI 上可以删除这个文件夹里的面板；true 则 UI 删不掉
+    updateIntervalSeconds: 30  # 每 30 秒扫描一次目录，检测仪表盘文件是否更新
+    allowUiUpdates: false    # 不允许在 Grafana 网页上保存修改；修改只能改本地 json 文件（Git 友好，防止 UI 改动被覆盖）
+    options:
+      path: /var/lib/grafana/dashboards  # 容器内存放 dashboard json 的目录
