@@ -15,6 +15,7 @@
 - **会话记忆**：Redis 承载热会话并设置 TTL，未命中时从 PostgreSQL 历史重建
 - **结构化日志**：contextvars 贯穿 `request_id`，支持 `text` / `json` 两种输出格式
 - **离线 Swagger**：UI 资源本地化，不依赖 CDN，内网环境可用
+- **可观测性**：Prometheus 指标、Loki 日志、Tempo trace 与 Grafana 仪表盘，`trace_id` 贯穿日志与调用链
 
 ## 技术栈
 
@@ -46,6 +47,7 @@ compose.yaml       Docker Compose 编排
 Dockerfile         应用镜像构建
 nginx/             Nginx 配置与证书挂载目录
 scripts/           本地开发脚本（含证书生成、Redis 启动）
+observability/     Prometheus、Loki、Tempo、Alloy、Grafana 配置
 .github/workflows/ GitHub Actions CI
 
 ```
@@ -59,7 +61,7 @@ scripts/           本地开发脚本（含证书生成、Redis 启动）
 ```bash
 # 1. 准备环境变量
 cp .env.example .env
-# 填写 POSTGRES_PASSWORD、REDIS_PASSWORD、SECRET_KEY、BIGMODEL_* 等字段
+# 填写 POSTGRES_PASSWORD、REDIS_PASSWORD、SECRET_KEY、BIGMODEL_* 、GRAFANA_ADMIN_PASSWORD等字段
 
 # 2. 生成本地自签证书
 bash scripts/gen_self_signed_cert.sh
@@ -75,6 +77,8 @@ docker compose ps -a
 
 - 对话界面：`https://localhost/static/index.html`
 - 接口文档：`https://localhost/docs`
+- Grafana：`http://127.0.0.1:3000`（需先登录，账号来自 `.env`）
+- Prometheus：`http://127.0.0.1:9090`
 
 停止并保留数据：
 
@@ -143,6 +147,8 @@ CI 使用占位环境变量，不依赖本地 `.env`，也不包含任何真实�
 | `ALGORITHM` | JWT 签名算法 |
 | `TOKEN_EXPIRE_TIME` | 令牌有效期（分钟） |
 | `LOG_LEVEL` / `LOG_FORMAT` | 日志级别与格式（`text` / `json`） |
+| `OTEL_SERVICE_NAME`、`OTEL_TRACES_EXPORTER`、`OTEL_EXPORTER_OTLP_ENDPOINT`|OTEL模式配置和站点
+|`GRAFANA_ADMIN_USER`、`GRAFANA_ADMIN_PASSWORD`|Grafana的用户名和密码
 
 ## 关键实现说明
 
@@ -174,6 +180,10 @@ SSE 场景下带 `Content-Encoding` 的响应会被中间层缓冲，导致增�
 
 Nginx 监听 80/443，80 统一 301 跳转 HTTPS，自签证书由 `scripts/gen_self_signed_cert.sh` 生成且不提交仓库。所有请求转发到容器网络内的 `app:8000`，`/api/chat/stream` 关闭 `proxy_buffering` 和 `gzip` 并把读写超时放宽到 300 秒，保证 SSE 逐块下发。应用容器只在 Compose 网络内暴露 8000，不向宿主机发布端口。
 
+**8. 可观测性链路**
+
+Prometheus 拉取应用 `/metrics`、node_exporter 和 cAdvisor；应用通过 OpenTelemetry SDK 把 trace 经 OTLP HTTP 发往 Alloy，再由 Alloy 转发 Tempo；容器日志由 Alloy 通过 Docker socket 采集进 Loki。应用 JSON 日志携带 `trace_id` / `span_id`，Grafana 的 Loki 数据源用 derived field 提取 `trace_id` 跳转 Tempo，Tempo 通过 `tracesToLogsV2` 反向查日志。所有可观测性 UI 只绑定 `127.0.0.1`。
+
 ## 文档
 
 - [系统架构](docs/architecture.md)
@@ -181,6 +191,7 @@ Nginx 监听 80/443，80 统一 301 跳转 HTTPS，自签证书由 `scripts/gen_
 - [错误码目录](docs/error-codes.md)
 - [环境变量](docs/environment.md)
 - [本地开发环境](docs/dev-setup.md)
+- [可观测性](docs/observability.md)
 
 ## 路线图
 
@@ -204,5 +215,6 @@ Nginx 监听 80/443，80 统一 301 跳转 HTTPS，自签证书由 `scripts/gen_
 - **Redis 故障未做运行时降级**：启动时会 `ping`，运行期间 Redis 不可用会导致相关请求失败。
 - **前端未做工程化**：原生 JS，无构建流程与组件拆分。
 - **测试以单元测试为主**：集成测试与端到端测试尚未覆盖。
-- **可观测性仅有日志**：指标与链路追踪将在 Phase 7 接入。
+- **告警规则尚未配置**：目前只有指标、日志、trace 与仪表盘，尚未接入 Alertmanager。
+- **本地存储无高可用**：Prometheus、Loki、Tempo 数据保存在单机命名卷，依赖 Phase 9 的备份方案。
 - **单实例部署**：当前运行单个 app 实例，Nginx 与自签 TLS 已接入；多实例与自动扩缩容留待后续。

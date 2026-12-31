@@ -9,7 +9,7 @@
 
 ```bash
 cp .env.example .env
-# 至少填写 POSTGRES_PASSWORD、REDIS_PASSWORD、SECRET_KEY、BIGMODEL_*
+# 至少填写 POSTGRES_PASSWORD、REDIS_PASSWORD、SECRET_KEY、BIGMODEL_*、GRAFANA_ADMIN_PASSWORD
 
 # 生成本地自签证书（nginx/certs 已加入 .gitignore）
 bash scripts/gen_self_signed_cert.sh
@@ -25,6 +25,12 @@ docker compose ps -a
 - `migrate`：一次性执行 `alembic upgrade head` 后退出
 - `app`：FastAPI，只在 Compose 网络内暴露 8000
 - `nginx`：监听 80/443，80 跳转 HTTPS，代理到 `app:8000`，SSE 路径关闭缓冲
+- `prometheus`：指标抓取与存储，`http://127.0.0.1:9090`
+- `tempo`：trace 存储与查询，`http://127.0.0.1:3200`
+- `loki`：日志存储与查询，`http://127.0.0.1:3100`
+- `grafana`：统一可视化，`http://127.0.0.1:3000`（账号来自 `.env`）
+- `node-exporter` / `cadvisor`：只在内网暴露指标，不映射宿主机端口
+- `alloy`：接收 OTLP、采集容器日志，调试 UI `http://127.0.0.1:12345`
 
 访问 `https://localhost/static/index.html`。自签证书需要手动信任，或在浏览器中选择继续访问。命令行测试需要加 `-k`：
 
@@ -43,7 +49,7 @@ docker compose down          # 停止，保留数据卷
 docker compose down -v       # 停止并清空数据（谨慎）
 ```
 
-> Compose 栈占用 80/443/5432/6379，不能与方式二同时运行。
+> Compose 栈占用 `80/443/5432/6379/3000/3100/3200/9090/12345`，不能与方式二同时运行。
 
 ## 方式二：本地进程调试
 
