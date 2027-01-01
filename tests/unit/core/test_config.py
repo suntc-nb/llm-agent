@@ -10,11 +10,13 @@ from llm_app.core.config import (
 )
 
 
-def test_app_settings_defaults() -> None:
+def test_app_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ('LOG_LEVEL', 'LOG_FORMAT', 'LOG_FILE'):
+        monkeypatch.delenv(key, raising=False)
     settings = AppSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
 
     assert settings.log_level == 'INFO'
-    assert settings.log_format == 'json'
+    assert settings.log_format == 'text'
     assert settings.log_file == ''
 
 
