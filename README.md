@@ -16,6 +16,7 @@
 - **结构化日志**：contextvars 贯穿 `request_id`，支持 `text` / `json` 两种输出格式
 - **离线 Swagger**：UI 资源本地化，不依赖 CDN，内网环境可用
 - **可观测性**：Prometheus 指标、Loki 日志、Tempo trace 与 Grafana 仪表盘，`trace_id` 贯穿日志与调用链
+- **告警**：Prometheus 规则评估 + Alertmanager 分组路由 + Mailpit 本地邮件演练
 
 ## 技术栈
 
@@ -31,6 +32,7 @@
 | 鉴权 | PyJWT + pwdlib(Argon2) |
 | 分词 | 启发式 TokenCounter（不依赖模型分词器） |
 | 前端 | 原生 HTML / CSS / JavaScript |
+| 可观测性 | OpenTelemetry + Prometheus + Loki + Tempo + Alloy + Grafana + Alertmanager |
 
 ## 目录结构
 
@@ -79,6 +81,8 @@ docker compose ps -a
 - 接口文档：`https://localhost/docs`
 - Grafana：`http://127.0.0.1:3000`（需先登录，账号来自 `.env`）
 - Prometheus：`http://127.0.0.1:9090`
+- Alertmanager：`http://127.0.0.1:9093`
+- Mailpit 收件箱：`http://127.0.0.1:8025`
 
 停止并保留数据：
 
@@ -184,6 +188,10 @@ Nginx 监听 80/443，80 统一 301 跳转 HTTPS，自签证书由 `scripts/gen_
 
 Prometheus 拉取应用 `/metrics`、node_exporter 和 cAdvisor；应用通过 OpenTelemetry SDK 把 trace 经 OTLP HTTP 发往 Alloy，再由 Alloy 转发 Tempo；容器日志由 Alloy 通过 Docker socket 采集进 Loki。应用 JSON 日志携带 `trace_id` / `span_id`，Grafana 的 Loki 数据源用 derived field 提取 `trace_id` 跳转 Tempo，Tempo 通过 `tracesToLogsV2` 反向查日志。所有可观测性 UI 只绑定 `127.0.0.1`。
 
+**9. 告警链路**
+
+Prometheus 按 `observability/prometheus/rules/alert_rules/alerts.yaml` 评估告警，满足 `for` 持续时间后推送给 Alertmanager；Alertmanager 按 `alertname`、`severity` 分组并路由，`send_resolved: true` 在恢复后发送恢复通知。本地用 Mailpit 接收邮件，生产环境替换为真实 SMTP 或 Webhook。
+
 ## 文档
 
 - [系统架构](docs/architecture.md)
@@ -204,7 +212,7 @@ Prometheus 拉取应用 `/metrics`、node_exporter 和 cAdvisor；应用通过 O
 | Phase 4 | Docker Compose |
 | Phase 5 | Nginx、自签 TLS、SSE 代理配置 |
 | Phase 6 | GitHub Actions CI |
-| Phase 7 | Prometheus + Loki + Tempo + Grafana + Alloy |
+| Phase 7 | Prometheus + Loki + Tempo + Grafana + Alloy + Alertmanager |
 | Phase 8 | VM 部署与 SSH 自动发布 |
 | Phase 9 | 备份、回滚与运行手册 |
 | Phase 10 | 集成测试、压测与文档收尾 |
@@ -215,6 +223,6 @@ Prometheus 拉取应用 `/metrics`、node_exporter 和 cAdvisor；应用通过 O
 - **Redis 故障未做运行时降级**：启动时会 `ping`，运行期间 Redis 不可用会导致相关请求失败。
 - **前端未做工程化**：原生 JS，无构建流程与组件拆分。
 - **测试以单元测试为主**：集成测试与端到端测试尚未覆盖。
-- **告警规则尚未配置**：目前只有指标、日志、trace 与仪表盘，尚未接入 Alertmanager。
+- **告警通知渠道仅本地演练**：当前通过 Mailpit 接收告警邮件，生产环境需要接入真实邮箱或 Webhook，并按真实流量校准阈值。
 - **本地存储无高可用**：Prometheus、Loki、Tempo 数据保存在单机命名卷，依赖 Phase 9 的备份方案。
 - **单实例部署**：当前运行单个 app 实例，Nginx 与自签 TLS 已接入；多实例与自动扩缩容留待后续。

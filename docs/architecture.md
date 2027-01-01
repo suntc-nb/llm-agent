@@ -28,6 +28,8 @@ flowchart LR
     T --> G[Grafana]
     K --> G
     PR --> G
+    PR --> AM[Alertmanager]
+    AM -->|SMTP| MP[Mailpit]
 ```
 
 ## 请求链路
@@ -57,6 +59,8 @@ flowchart LR
 | `tempo` | trace 存储与查询 | `127.0.0.1:3200` |
 | `loki` | 日志存储与查询 | `127.0.0.1:3100` |
 | `grafana` | 统一可视化与数据源 | `127.0.0.1:3000` |
+| `alertmanager` | 告警分组、路由、去重与静默 | `127.0.0.1:9093` |
+| `mailpit` | 本地 SMTP 测试邮箱（告警通知演练） | `127.0.0.1:8025`，内部 SMTP 1025 |
 
 ## 三类遥测
 
@@ -65,6 +69,7 @@ flowchart LR
 | Metrics | 应用 `/metrics`、node_exporter、cAdvisor | Prometheus（拉取） | Prometheus | Grafana |
 | Logs | 容器 stdout（应用 JSON 日志） | Alloy（Docker socket） | Loki | Grafana |
 | Traces | OpenTelemetry SDK（OTLP HTTP） | Alloy | Tempo | Grafana |
+告警由 Prometheus 评估 `observability/prometheus/rules/alert_rules/alerts.yaml`，发送给 Alertmanager，再由 Mailpit 模拟邮件接收。
 
 ## 当前进度
 
@@ -74,6 +79,6 @@ flowchart LR
 | 会话记忆 | Redis（已完成） |
 | 部署 | Nginx（自签 TLS）+ Docker Compose（已完成） |
 | CI/CD | CI（GitHub Actions：lint/type/test/docker build）已完成；SSH 自动部署待 Phase 8 |
-| 可观测性 | Prometheus + Loki + Tempo + Grafana + Alloy + node_exporter + cAdvisor（已完成） |
+| 可观测性 | Prometheus + Loki + Tempo + Grafana + Alloy + Alertmanager + node_exporter + cAdvisor（已完成） |
 
 相关决策见 [docs/adr/](adr/README.md)。

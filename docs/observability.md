@@ -11,6 +11,7 @@
 容器 stdout（Docker json-file）──► Alloy ──HTTP──► Loki
 
 Prometheus / Loki / Tempo ──► Grafana（查询与仪表盘）
+Prometheus 评估告警规则 ──► Alertmanager ──SMTP──► Mailpit（本地邮件演练）
 ```
 
 ## 端口约定
@@ -24,6 +25,8 @@ Prometheus / Loki / Tempo ──► Grafana（查询与仪表盘）
 | Tempo | `tempo:3200`、`tempo:4317` | `127.0.0.1:3200` |
 | Loki | `loki:3100` | `127.0.0.1:3100` |
 | Grafana | `grafana:3000` | `127.0.0.1:3000` |
+| Alertmanager | `alertmanager:9093` | `127.0.0.1:9093` |
+| Mailpit | `mailpit:1025`（SMTP）、`mailpit:8025`（UI） | `127.0.0.1:8025` |
 
 所有宿主机端口只绑定回环地址；`/metrics` 在 Nginx 层返回 404，由 Prometheus 在 Compose 网络内直接抓取 `app:8000/metrics`。
 
@@ -169,6 +172,22 @@ curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
 - Tempo API：`http://127.0.0.1:3200`
 - Loki API：`http://127.0.0.1:3100`
 
+## 告警
+
+### 链路
+
+```text
+Prometheus 每 15s 评估规则
+  → 条件首次满足进入 pending
+  → 持续 for 指定时间后变为 firing
+  → 推送 Alertmanager（alertmanager:9093）
+  → 按 alertname/severity 分组，等待 group_wait 10s
+  → 发送邮件到 Mailpit SMTP（mailpit:1025）
+  → Mailpit 收件箱 http://127.0.0.1:8025
+```
+规则文件：observability/prometheus/rules/alert_rules/alerts.yaml
+Alertmanager 配置：observability/alertmanager/alertmanager.yaml
+
 ## 保留策略与数据卷
 
 | 组件 | 保留策略 | 数据卷 |
@@ -216,3 +235,9 @@ curl -G -s http://127.0.0.1:3100/loki/api/v1/query_range \
    等待健康检查通过后再发请求，登录接口恢复返回 401（用户名密码错误）而非 500，5xx 指标回落。
 
 预期结论：业务错误率指标反映影响范围，Loki 日志定位具体请求和错误信息，Tempo trace 给出失败发生的调用环节，三者通过同一个 `trace_id` 关联。
+
+## 告警演练
+### 1.4 保留策略与数据卷表追加
+
+```markdown
+| Alertmanager | 静默与通知状态 | `alertmanager_data` |

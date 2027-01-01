@@ -1,0 +1,78 @@
+# 告警分组：同一组内的告警会打包在一起，方便路由、降噪
+groups:
+  # 分组名称，在 Alertmanager / Grafana 里用来区分告警源
+  - name: llm-agent
+    rules:
+      # 告警名称：TargetDown，目标抓取失败
+      - alert: TargetDown
+        # PromQL：up 指标，值为 1 代表抓取成功，0 代表抓取失败
+        expr: up == 0
+        # 持续条件：连续 1 分钟满足 expr 才触发告警，避免瞬时抖动误报
+        for: 1m
+        # 附加标签：severity 是告警等级，后面 Alertmanager 可以按这个路由
+        labels:
+          severity: critical
+        # 注解：给告警带上可读文本，Grafana、告警通知里展示
+        annotations:
+          summary: "目标 {{ $labels.job }} 抓取失败"
+          description: "实例 {{ $labels.instance }} 已连续 1 分钟无法被 Prometheus 抓取。"
+
+      # 告警：HTTP 5xx 错误率过高
+      - alert: HighHttp5xxErrorRate
+        expr: |
+          # 5xx 请求 5 分钟速率求和
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+          /
+          # clamp_min：分母最小不低于 1e-9，防止全部没有流量时除零报错
+          clamp_min(sum(rate(http_requests_total[5m])), 1e-9)
+          > 0.05
+        # 持续 5 分钟，避免突发一个报错就告警
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP 5xx 错误率超过 5%"
+          description: "最近 5 分钟 5xx 比例为 {{ $value | humanizePercentage }}。"
+
+      # 告警：非 SSE 接口 P95 延迟过高
+      - alert: HighHttpP95Latency
+        expr: |
+          # histogram_quantile 从 bucket 直方图算出 95 分位延迟
+          histogram_quantile(
+            0.95,
+            # 排除 /api/chat/stream 流式接口，SSE 本身会比较长，不参与这个告警
+            sum by (le) (rate(http_request_duration_seconds_bucket{path!="/api/chat/stream"}[5m]))
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "非 SSE 接口 p95 延迟超过 2 秒"
+          description: "最近 5 分钟 p95 延迟为 {{ $value | humanizeDuration }}。"
+
+      # 告警：LLM 流式对话错误率
+      - alert: HighLlmStreamErrorRate
+        expr: |
+          # 流式会话 outcome=error 的速率 / 全部流式会话速率
+          sum(rate(chat_streams_total{outcome="error"}[5m]))
+          /
+          clamp_min(sum(rate(chat_streams_total[5m])), 1e-9)
+          > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM 流式对话错误率超过 10%"
+          description: "最近 5 分钟流式失败比例为 {{ $value | humanizePercentage }}。"
+
+      # 告警：宿主机内存使用率高（node-exporter 指标）
+      - alert: HostMemoryUsageHigh
+        expr: |
+          # 总内存 - 可用内存，算出使用率百分比
+          100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "宿主机内存使用率超过 85%"
+          description: '当前内存使用率为 {{ $value | printf "%.1f" }}%。'
