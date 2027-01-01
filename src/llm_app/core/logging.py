@@ -4,6 +4,9 @@ import logging.config
 from pathlib import Path
 from typing import Any
 
+from opentelemetry import trace
+from opentelemetry.trace import format_span_id, format_trace_id
+
 from llm_app.core.config import ROOT_DIR, AppSettings
 from llm_app.core.context import get_request_id
 from llm_app.core.redaction import redact_field, redact_text
@@ -49,6 +52,8 @@ class JsonFormatter(logging.Formatter):
             'timestamp': self.formatTime(record, self.datefmt),
             'level': record.levelname,
             'request_id': getattr(record, 'request_id', '-'),
+            'trace_id': getattr(record, 'trace_id', '-'),
+            'span_id': getattr(record, 'span_id', '-'),
             'logger': record.name,
             'message': record.getMessage(),
         }
@@ -64,6 +69,26 @@ class JsonFormatter(logging.Formatter):
             payload[key] = value
 
         return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+class TraceContextFilter(logging.Filter):
+    """将当前 OpenTelemetry span 的 trace_id 与 span_id 注入日志记录。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        span_context = trace.get_current_span().get_span_context()
+        if span_context.is_valid:
+            default_trace_id = format_trace_id(span_context.trace_id)
+            default_span_id = format_span_id(span_context.span_id)
+        else:
+            default_trace_id = '-'
+            default_span_id = '-'
+
+        if not hasattr(record, 'trace_id'):
+            record.trace_id = default_trace_id
+        if not hasattr(record, 'span_id'):
+            record.span_id = default_span_id
+
+        return True
 
 
 class RequestIdFilter(logging.Filter):
@@ -89,7 +114,7 @@ def setup_logging(settings: AppSettings | None = None) -> None:
         log_path.parent.mkdir(parents=True, exist_ok=True)  # 先建目录
 
     # 按开关组装 handler 的 filter 列表
-    handler_filters = ['request_id']
+    handler_filters = ['request_id', 'trace_context']
 
     if settings.log_redact:
         handler_filters.append('sensitive')
@@ -128,7 +153,7 @@ def setup_logging(settings: AppSettings | None = None) -> None:
         'disable_existing_loggers': False,
         'formatters': {
             'text': {
-                'format': '%(asctime)s|%(levelname)-8s|%(request_id)s|%(name)s|%(message)s',
+                'format': '%(asctime)s|%(levelname)-8s|%(request_id)s|%(trace_id)s|%(span_id)s|%(name)s|%(message)s',
                 'datefmt': '%Y-%m-%d %H:%M:%S',
             },
             'json': {'()': 'llm_app.core.logging.JsonFormatter'},
@@ -136,6 +161,7 @@ def setup_logging(settings: AppSettings | None = None) -> None:
         'filters': {
             'request_id': {'()': 'llm_app.core.logging.RequestIdFilter'},
             'sensitive': {'()': 'llm_app.core.logging.SensitiveDataFilter'},
+            'trace_context': {'()': 'llm_app.core.logging.TraceContextFilter'},
         },
         'handlers': handlers,
         'root': {

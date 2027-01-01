@@ -22,15 +22,19 @@
 | `POSTGRES_PASSWORD` | 空 | Compose 中 PostgreSQL 密码 |
 | `POSTGRES_DB` | `llm_agent` | Compose 中数据库名 |
 | `REDIS_PASSWORD` | 空 | Compose 中 Redis 口令 |
-`DATABASE_URL` / `REDIS_URL` 用于本地直接运行应用；Docker Compose 会用 `POSTGRES_*` 和 `REDIS_PASSWORD` 生成指向服务名 `postgres` / `redis` 的连接串并覆盖它们。
+| `OTEL_SERVICE_NAME` | `llm-agent` | 服务名，写入 trace 的 resource 属性 |
+| `OTEL_TRACES_EXPORTER` | `none` | `none` / `console` / `otlp`；Compose 中固定为 `otlp` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 空 | OTLP HTTP 基础地址；Compose 中为 `http://alloy:4318` |
+| `GRAFANA_ADMIN_USER` | `admin` | Grafana 管理员用户名 |
+| `GRAFANA_ADMIN_PASSWORD` | 空 | Grafana 管理员密码，本地 `.env` 必填 |
+
+
+`DATABASE_URL` / `REDIS_URL` 用于本地直接运行应用；Docker Compose 会用 `POSTGRES_*`、`REDIS_PASSWORD` 生成指向 `postgres` / `redis` 的连接串，并把应用的 OTEL 导出固定覆盖为 `otlp` + `http://alloy:4318`。`GRAFANA_ADMIN_PASSWORD` 只在首次初始化 Grafana 数据卷时写入。
 
 ## 后续阶段引入
 
 | 变量 | 阶段 | 说明 |
 |---|---|---|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Phase 7 | Alloy 的 OTLP 入口 |
-| `OTEL_SERVICE_NAME` | Phase 7 | 服务名，用于 trace 和指标标签 |
-| `GRAFANA_ADMIN_PASSWORD` | Phase 7 | Grafana 管理员密码 |
 | `ENV` | Phase 8 | `development` / `production` |
 
 具体变量名在对应阶段落地时以 `.env.example` 为准。

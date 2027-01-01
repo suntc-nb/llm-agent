@@ -1,10 +1,18 @@
 import pytest
 from pydantic import ValidationError
 
-from llm_app.core.config import AppSettings, DBSettings, RedisSettings, get_settings
+from llm_app.core.config import (
+    AppSettings,
+    DBSettings,
+    RedisSettings,
+    TelemetrySettings,
+    get_settings,
+)
 
 
-def test_app_settings_defaults() -> None:
+def test_app_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ('LOG_LEVEL', 'LOG_FORMAT', 'LOG_FILE'):
+        monkeypatch.delenv(key, raising=False)
     settings = AppSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
 
     assert settings.log_level == 'INFO'
@@ -65,3 +73,31 @@ def test_redis_settings_requires_url(monkeypatch) -> None:
     monkeypatch.delenv('REDIS_URL', raising=False)
     with pytest.raises(ValidationError):
         RedisSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+
+def test_telemetry_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 清掉可能来自 shell 的同名环境变量，保证只测默认值
+    for key in (
+        'OTEL_SERVICE_NAME',
+        'OTEL_TRACES_EXPORTER',
+        'OTEL_EXPORTER_OTLP_ENDPOINT',
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    settings = TelemetrySettings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+    assert settings.otel_service_name == 'llm-agent'
+    assert settings.otel_traces_exporter == 'none'
+    assert settings.otel_exporter_otlp_endpoint == ''
+
+
+def test_telemetry_settings_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('OTEL_SERVICE_NAME', 'llm-agent-test')
+    monkeypatch.setenv('OTEL_TRACES_EXPORTER', 'otlp')
+    monkeypatch.setenv('OTEL_EXPORTER_OTLP_ENDPOINT', 'http://alloy:4318')
+
+    settings = TelemetrySettings(_env_file=None)  # pyright: ignore[reportCallIssue]
+
+    assert settings.otel_service_name == 'llm-agent-test'
+    assert settings.otel_traces_exporter == 'otlp'
+    assert settings.otel_exporter_otlp_endpoint == 'http://alloy:4318'

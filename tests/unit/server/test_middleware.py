@@ -18,6 +18,7 @@ class AccessLogRecord(Protocol):
     path: str
     status_code: int
     latency: float
+    levelno: int
 
     def getMessage(self) -> str: ...
 
@@ -34,6 +35,14 @@ def app() -> FastAPI:
     @app.get('/headers')
     def headers() -> JSONResponse:
         return JSONResponse({'ok': 'true'}, headers={'X-Request_ID': 'from-route'})
+
+    @app.get('/api/health')
+    def api_health() -> dict[str, bool]:
+        return {'ok': True}
+
+    @app.get('/metrics')
+    def metrics() -> dict[str, bool]:
+        return {'ok': True}
 
     return app
 
@@ -131,3 +140,38 @@ async def test_non_http_scope_is_passed_through() -> None:
     await middleware({'type': 'lifespan'}, receive, send)
 
     assert called == ['lifespan']
+
+
+@pytest.mark.parametrize('path', ['/api/health', '/metrics'])
+def test_probe_path_silent_at_info(
+    app: FastAPI, caplog: pytest.LogCaptureFixture, path: str
+) -> None:
+    """探针路径在 INFO 级别下不产生访问日志。"""
+    with (
+        caplog.at_level(logging.INFO, logger='llm_app.server.middleware'),
+        TestClient(app) as client,
+    ):
+        resp = client.get(path)
+
+    assert resp.status_code == 200
+    records = [r for r in caplog.records if r.name == 'llm_app.server.middleware']
+    assert records == []
+
+
+@pytest.mark.parametrize('path', ['/api/health', '/metrics'])
+def test_probe_path_logs_at_debug(
+    app: FastAPI, caplog: pytest.LogCaptureFixture, path: str
+) -> None:
+    """探针路径在 DEBUG 级别下仍记录一条 DEBUG 访问日志。"""
+    with (
+        caplog.at_level(logging.DEBUG, logger='llm_app.server.middleware'),
+        TestClient(app) as client,
+    ):
+        resp = client.get(path)
+
+    assert resp.status_code == 200
+    records = [r for r in caplog.records if r.name == 'llm_app.server.middleware']
+    assert len(records) == 1
+    record = cast(AccessLogRecord, records[0])
+    assert record.levelno == logging.DEBUG
+    assert record.path == path

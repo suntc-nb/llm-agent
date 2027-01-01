@@ -20,6 +20,7 @@ flowchart LR
     A2 -. OTLP .-> AL
     AL -. traces .-> T[Tempo]
     AL -. logs .-> K[Loki]
+    D[Docker 容器 stdout] --> AL
     PR[Prometheus] -. scrape .-> A1
     PR -. scrape .-> A2
     PR -. scrape .-> NE[node_exporter]
@@ -42,21 +43,28 @@ flowchart LR
 
 ## 容器编排
 
-| 服务 | 作用 | 依赖与健康检查 |
+| 服务 | 作用 | 端口与访问 |
 |---|---|---|
-| `postgres` | PostgreSQL 16 数据存储 | `pg_isready` |
-| `redis` | Redis 7 会话记忆 | `redis-cli ping` |
-| `migrate` | 一次性执行 `alembic upgrade head` | 等待 `postgres` 健康 |
-| `app` | FastAPI 应用，仅在内部网络暴露 8000 | 等待 `postgres`、`redis` 健康且 `migrate` 成功退出 |
-| `nginx` | TLS 终止与反向代理，80 跳转 443 | 等待 `app` 健康 |
+| `postgres` | PostgreSQL 16 数据存储 | `127.0.0.1:5432` |
+| `redis` | Redis 7 会话记忆 | `127.0.0.1:6379` |
+| `migrate` | 一次性执行 `alembic upgrade head` | 无 |
+| `app` | FastAPI 应用 | 仅内部网络 `app:8000`（`/metrics` 不经过 Nginx） |
+| `nginx` | TLS 终止与反向代理，80 跳转 443 | `80` / `443` |
+| `prometheus` | 抓取并存储指标 | `127.0.0.1:9090` |
+| `node-exporter` | 宿主机 CPU / 内存 / 磁盘指标 | 内部 `node-exporter:9100` |
+| `cadvisor` | 容器 CPU / 内存指标 | 内部 `cadvisor:8080` |
+| `alloy` | OTLP 接收转发、Docker 日志采集 | 内部 `alloy:4317` / `4318`，UI `127.0.0.1:12345` |
+| `tempo` | trace 存储与查询 | `127.0.0.1:3200` |
+| `loki` | 日志存储与查询 | `127.0.0.1:3100` |
+| `grafana` | 统一可视化与数据源 | `127.0.0.1:3000` |
 
 ## 三类遥测
 
 | 信号 | 产生方 | 采集方 | 存储 | 查询 |
 |---|---|---|---|---|
-| Metrics | 应用、node_exporter、cAdvisor | Prometheus | Prometheus | Grafana |
-| Logs | 应用 JSON 日志 | Alloy | Loki | Grafana |
-| Traces | OpenTelemetry SDK | Alloy | Tempo | Grafana |
+| Metrics | 应用 `/metrics`、node_exporter、cAdvisor | Prometheus（拉取） | Prometheus | Grafana |
+| Logs | 容器 stdout（应用 JSON 日志） | Alloy（Docker socket） | Loki | Grafana |
+| Traces | OpenTelemetry SDK（OTLP HTTP） | Alloy | Tempo | Grafana |
 
 ## 当前进度
 
@@ -66,6 +74,6 @@ flowchart LR
 | 会话记忆 | Redis（已完成） |
 | 部署 | Nginx（自签 TLS）+ Docker Compose（已完成） |
 | CI/CD | CI（GitHub Actions：lint/type/test/docker build）已完成；SSH 自动部署待 Phase 8 |
-| 可观测性 | 仅日志，目标 Metrics + Logs + Traces |
+| 可观测性 | Prometheus + Loki + Tempo + Grafana + Alloy + node_exporter + cAdvisor（已完成） |
 
 相关决策见 [docs/adr/](adr/README.md)。

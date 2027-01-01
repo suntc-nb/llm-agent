@@ -29,3 +29,7 @@ Accepted（Phase 7 落地）
 - **ELK**：日志能力强，但资源占用和运维复杂度更高。
 - **只上 Prometheus + Grafana**：简单，但缺少日志聚合和链路追踪。
 - **云厂商 SaaS**：省运维，但不符合本地完整实践的目标。
+
+```markdown
+实现与运维说明见 [可观测性文档](../observability.md)。
+```

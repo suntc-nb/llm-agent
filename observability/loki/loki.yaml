@@ -1,0 +1,164 @@
+# =============================================
+# Grafana Loki 单机生产配置模板
+# 适用：小规模业务、docker-compose 部署
+# 协议：Alloy 推送日志 -> Loki -> Grafana 查询
+# =============================================
+
+# 鉴权开关：生产环境建议开启，配合反向代理 / oauth
+# auth_enabled: true 之后，Loki 会校验请求头，一般搭配 nginx 或 Grafana 代理
+auth_enabled: false
+
+# 服务端口与监听
+server:
+  # Loki 对外 http 端口，alloy 推送、grafana 查询使用这个端口
+  http_listen_port: 3100
+  # 监听所有网卡，容器内其他服务（alloy）可以访问
+  http_listen_address: 0.0.0.0
+  # 如需要 gRPC 可以放开，默认很多场景不需要
+  # grpc_listen_port: 9095
+  # grpc_listen_address: 0.0.0.0
+  # 优雅关闭超时，给正在查询的请求留出时间
+  graceful_shutdown_timeout: 30s
+
+# =============================================
+# common 全局公共配置
+# =============================================
+common:
+  # 实例地址：写进 ring 供其他组件回连的通告地址，不能是监听地址 0.0.0.0；单机用 127.0.0.1
+  instance_addr: 127.0.0.1
+  # 如果你的访问路径带有前缀，例如 nginx 代理到 /loki，就保留
+  path_prefix: /loki
+  # 副本数：单机固定 1；集群才改成 2/3
+  replication_factor: 1
+  # ring 成员管理：单机用内存；集群要换成 consul / etcd
+  ring:
+    kvstore:
+      store: inmemory
+  # 基础存储目录
+  storage:
+    filesystem:
+      # 日志 chunk 数据存放目录
+      chunks_directory: /loki/chunks
+      # 日志告警规则目录（loki 内建日志告警）
+      rules_directory: /loki/rules
+
+# =============================================
+# 索引 schema 配置（TSDB 是当前推荐）
+# =============================================
+schema_config:
+  configs:
+    - from: "2024-01-01"
+      # 索引类型 tsdb，查询性能优于旧的 v12 系列
+      store: tsdb
+      # 数据落地位置：filesystem 本地盘；生产集群换成 s3
+      object_store: filesystem
+      # v13 是 Loki 3.x 必需的新 schema
+      schema: v13
+      index:
+        prefix: index_
+        # 索引按天分片，方便保留策略、删除
+        period: 24h
+
+# =============================================
+# limits_config：限流、大小、保留策略（非常重要，防雪崩）
+# =============================================
+limits_config:
+  # 日志保留时长，这里 7 天；compactor 会按这个清理
+  retention_period: 168h
+  # 允许结构化元数据，json 日志可以基于字段筛选
+  allow_structured_metadata: true
+  # 拒绝时间戳过老的日志，防止乱时序数据污染索引
+  reject_old_samples: true
+  reject_old_samples_max_age: 168h
+
+  # 单次查询 start~end 时间跨度上限，防止一次性查超大时间范围拖垮 loki
+  max_query_length: 168h
+  # 不允许查询 7 天之前的数据，与 retention_period 对齐
+  max_query_lookback: 168h
+  # 单查询返回日志行数上限，避免返回爆炸
+  max_entries_limit_per_query: 5000
+  # 单条日志最大大小 1MB=1048576（此字段单位只认 B/KB/MB/GB，不认 KiB/MiB）
+  max_line_size: 1048576
+  # 可选：超长行默认整条丢弃，开启后改为截断保留前缀
+  # max_line_size_truncate: true
+  # 单查询在 frontend 侧拆分的最大并行子任务数（默认 32），0.5 核容器压低扇出控内存
+  max_query_parallelism: 4
+  # TSDB schema 下单查询的最大并行子任务数（默认 128），同上
+  tsdb_max_query_parallelism: 8
+  # 单查询最多读取的字节数（默认 150GB），防止失控查询拖垮小规格容器
+  max_querier_bytes_read: 1GB
+  # 单个流（stream）每秒最大接收日志量，限流保护
+  # 注意 10MB/s 持续写入 7 天约 6TB，这只是天花板；真实用量看 loki_distributor_bytes_received_total 再调
+  ingestion_rate_mb: 10
+  ingestion_burst_size_mb: 20
+
+# =============================================
+# compactor 压缩&清理组件
+# 合并小 chunk、执行保留期删除
+# =============================================
+compactor:
+  working_directory: /loki/compactor
+  # 多久执行一次压缩任务
+  compaction_interval: 10m
+  # 开启自动按 retention 清理过期日志
+  retention_enabled: true
+  # 标记为待删除之后，延迟一段时间再物理删除，避免查询中读到损坏块
+  retention_delete_delay: 2h
+  # 删除请求记录存储位置，单机用 filesystem
+  delete_request_store: filesystem
+
+  # 压缩并行度：每个并行任务都会把索引/块读入内存，384m 内存限制下保持 1（默认）
+  max_compaction_parallelism: 1
+
+# =============================================
+# ingester：接收、写入、缓存日志
+# =============================================
+ingester:
+  # 日志在内存中先攒一批再刷盘，降低 IO；ring 配置继承 common.ring
+  lifecycler:
+    # 写进 ring 的通告地址，单机用 127.0.0.1
+    address: 127.0.0.1
+  # 内存中 chunk 空闲多久刷到存储（默认 30m）；越长常驻内存越高
+  chunk_idle_period: 30m
+  # 单个 chunk 最大时长
+  max_chunk_age: 2h
+  # 单个 chunk 大小上限
+  chunk_block_size: 262144
+  wal:
+    # 开启后，停机时把内存中的 chunk flush 到长期存储（配合 WAL 保证不丢）
+    flush_on_shutdown: true
+    # WAL 重放时的内存上限（默认 4GB），必须低于容器 mem_limit，否则崩溃重启会 OOM
+    replay_memory_ceiling: 128MB
+
+# =============================================
+# distributor：入口分发，Alloy 推送日志先到这里
+# ring 配置直接继承 common.ring，无需重复声明
+# =============================================
+
+# =============================================
+# querier / frontend：查询链路
+# =============================================
+frontend:
+  # 每个租户允许在队列中排队/在飞的请求数，超出直接返回 HTTP 429（默认 2048）
+  max_outstanding_per_tenant: 200
+
+querier:
+  # 同时处理的查询数（默认 4），0.5 核容器压低以控制内存峰值
+  max_concurrent: 2
+
+# =============================================
+# ruler：日志告警规则（Loki 内置告警，可选）
+# =============================================
+#ruler:
+#  alertmanager_url: http://alertmanager:9093
+#  ring:
+#    kvstore:
+#      store: inmemory
+#  rule_path: /loki/rules
+#  enable_api: true
+
+# =============================================
+# analytics：关闭匿名上报
+# =============================================
+analytics:
+  reporting_enabled: false

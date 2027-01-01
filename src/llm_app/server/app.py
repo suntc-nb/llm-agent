@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -15,12 +16,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+from opentelemetry.instrumentation.redis import RedisInstrumentor
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel
 from redis.exceptions import RedisError
 from sqlalchemy import exists, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
 
 from llm_app.core.config import get_settings
 from llm_app.core.context import get_request_id
@@ -33,7 +40,9 @@ from llm_app.core.exceptions import (
     UserAlreadyExistsError,
 )
 from llm_app.core.logging import setup_logging
+from llm_app.core.metrics import METRICS, render_metrics
 from llm_app.core.redis import create_redis_client
+from llm_app.core.tracing import setup_tracing
 from llm_app.models import models
 from llm_app.schemas import schemas
 from llm_app.server.auth import create_access_token, encode_pwd, get_current_user, verify_pwd
@@ -45,6 +54,7 @@ from llm_app.server.exception_handlers import (
     unhandled_exception_handler,
     validation_exception_handler,
 )
+from llm_app.server.metrics_middleware import MetricsMiddleware
 from llm_app.server.middleware import RequestContextMiddleware
 from llm_app.utils.common_class import CommonLlmApi
 from llm_app.utils.common_function import TokenSlidingChatMemory
@@ -87,11 +97,33 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await app.state.redis.aclose()
         await app.state.http_client.aclose()
         await engine.dispose()
+        if app.state.tracer_provider is not None:
+            app.state.tracer_provider.shutdown()
 
 
 app = FastAPI(title='LLM Chat Server', lifespan=lifespan, docs_url=None)
 # 注册中间件,处理logger
 app.add_middleware(RequestContextMiddleware)
+# 注册中间件,处理metrics上报指标
+app.add_middleware(MetricsMiddleware)
+# 注册tracer和instrumentor
+tracer_provider = setup_tracing()
+app.state.tracer_provider = tracer_provider
+
+if tracer_provider is not None:
+    # 添加app埋点
+    FastAPIInstrumentor.instrument_app(
+        app,
+        tracer_provider=tracer_provider,
+        excluded_urls='/metrics,/api/health',
+        exclude_spans=['send', 'receive'],
+    )
+    # 添加httpx客户端埋点
+    HTTPXClientInstrumentor().instrument(tracer_provider=tracer_provider)
+    # 添加SQLAlchemy埋点
+    SQLAlchemyInstrumentor().instrument(tracer_provider=tracer_provider, engine=engine.sync_engine)
+    # 添加Redis埋点
+    RedisInstrumentor().instrument(tracer_provider=tracer_provider)
 # 注册异常处理handlers
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
@@ -120,6 +152,11 @@ def custom_swagger_ui() -> HTMLResponse:
         swagger_js_url='/static/swagger/swagger-ui-bundle.js',
         swagger_css_url='/static/swagger/swagger-ui.css',
     )
+
+
+@app.get('/metrics', include_in_schema=False)
+def metrics() -> Response:
+    return Response(content=render_metrics(), media_type=CONTENT_TYPE_LATEST)
 
 
 class LoginInfo(BaseModel):
@@ -314,12 +351,14 @@ async def _load_memory(
     """
     memory = await store.load(session_id)
     if memory is not None:
+        METRICS.session_memory_cache.labels(result='hit').inc()  # 命中缓存
         return memory
 
     async with store.lock(session_id):
         # 双重检查：等待锁期间可能已被其他请求创建
         memory = await store.load(session_id)
         if memory is not None:
+            METRICS.session_memory_cache.labels(result='hit').inc()  # 命中缓存
             return memory
 
         stmt = (
@@ -331,7 +370,7 @@ async def _load_memory(
         result = await db.scalars(stmt)
         for msg in result.all():
             memory.add_message(role=msg.role, content=msg.content)
-
+        METRICS.session_memory_cache.labels(result='miss').inc()  # 未命中缓存
         await store.save(session_id, memory)
     return memory
 
@@ -362,6 +401,40 @@ async def _save_assistant_message(
         return False
 
 
+async def _persist_assistant_message(
+    session_id: str,
+    assistant_content: str,
+    memory: TokenSlidingChatMemory,
+    store: SessionMemoryStore,
+) -> None:
+    """持久化 assistant 消息并更新会话记忆。
+
+    Args:
+        session_id: 会话 ID。
+        assistant_content: 本轮 assistant 完整回复内容。
+        memory: 会话记忆。
+        store: Redis 会话记忆存储。
+    """
+    save_status = await _save_assistant_message(session_id, assistant_content)
+    if not save_status:
+        return
+
+    memory.add_message(role='assistant', content=assistant_content)
+    try:
+        await store.save(session_id, memory)
+    except RedisError as exc:
+        logger.warning(
+            '保存会话记忆到 Redis 失败, session_id=%s',
+            session_id,
+            exc_info=exc,
+            extra={
+                'request_id': get_request_id(),
+                'error_code': 'SESSION_MEMORY_SAVE_FAILED',
+                'session_id': session_id,
+            },
+        )
+
+
 async def chat_stream_generator(
     client: httpx.AsyncClient,
     session_id: str,
@@ -379,6 +452,9 @@ async def chat_stream_generator(
     Yields:
         str: SSE 格式的事件数据。
     """
+    stream_start = time.perf_counter()
+    outcome = 'error'
+    first_token_recorded = False
 
     llm = CommonLlmApi(get_settings(), temperature=0.7, top_p=0.9)
 
@@ -395,8 +471,12 @@ async def chat_stream_generator(
             except json.JSONDecodeError:
                 continue
             if content_chunk:
+                if not first_token_recorded:
+                    METRICS.llm_first_token.observe(time.perf_counter() - stream_start)
+                    first_token_recorded = True
                 assistant_content += content_chunk
                 yield encode_event('token', {'content': content_chunk})
+        outcome = 'success'
     except ExternalServiceError as exc:
         request_id = get_request_id()
         upstream_status = (exc.details or {}).get('upstream_status', '')
@@ -426,33 +506,12 @@ async def chat_stream_generator(
             },
         )
     finally:
+        METRICS.llm_stream_duration.labels(outcome=outcome).observe(
+            time.perf_counter() - stream_start
+        )
+        METRICS.chat_streams.labels(outcome=outcome).inc()
         if assistant_content:
-            save_status = await _save_assistant_message(session_id, assistant_content)
-            if save_status:
-                memory.add_message(role='assistant', content=assistant_content)
-                try:
-                    await store.save(session_id, memory)
-                except RedisError as exc:
-                    logger.warning(
-                        '保存会话记忆到 Redis 失败, session_id=%s',
-                        session_id,
-                        exc_info=exc,
-                        extra={
-                            'request_id': get_request_id(),
-                            'error_code': 'SESSION_MEMORY_SAVE_FAILED',
-                            'session_id': session_id,
-                        },
-                    )
-            else:
-                logger.error(
-                    'assistant 消息保存失败!,session_id:%s',
-                    session_id,
-                    extra={
-                        'request_id': get_request_id(),
-                        'error_code': 'ASSISTANT_MESSAGE_SAVE_FAILED',
-                        'session_id': session_id,
-                    },
-                )
+            await _persist_assistant_message(session_id, assistant_content, memory, store)
 
     yield encode_event('done', {})
 

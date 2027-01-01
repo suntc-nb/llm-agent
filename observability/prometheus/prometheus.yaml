@@ -1,0 +1,139 @@
+# ===================== 全局配置 =====================
+global:
+  # 默认抓取间隔：基础设施类用 15s，非核心后台任务可单独调大
+  scrape_interval: 15s
+  # 单次抓取超时时间，必须小于抓取间隔，防止慢请求阻塞下一轮采集
+  scrape_timeout: 10s
+  # 告警规则 / 记录规则的评估计算周期
+  evaluation_interval: 15s
+
+  # 全局外部标签：自动附加到所有对外发送的指标、告警上
+  # 多集群/多环境部署时必备，用于统一区分数据来源
+  external_labels:
+    cluster: docker-compose-local  # 集群标识
+    env: prod                      # 环境：dev / staging / prod
+    team: backend                  # 负责团队，用于告警路由
+
+# ===================== 规则文件加载 =====================
+# 告警规则 + 记录规则，支持通配符，建议按业务/组件拆分文件管理
+#rule_files:
+#  - "rules/alert_rules/*.yml"   # 告警规则目录
+#  - "rules/record_rules/*.yml"  # 记录规则目录（指标预聚合，提升查询性能）
+
+# ===================== 对接 Alertmanager 告警中心 =====================
+#alerting:
+#  alertmanagers:
+#   - static_configs:
+#        - targets:
+#            - alertmanager:9093  # Docker Compose 服务名，高可用可配多个
+#      # 单次告警发送超时
+#      timeout: 10s
+#      # 传输协议，生产建议升级为 https
+#      scheme: http
+#      # Alertmanager 基础认证（开启鉴权后配置）
+#      # basic_auth:
+#      #   username: alert_admin
+#      #   password: ${ALERTMANAGER_PASSWORD}
+
+# ===================== 抓取任务列表 =====================
+scrape_configs:
+  # ---------- 1. Prometheus 自监控 ----------
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          service: prometheus
+
+    # 抓取前：标签重写（仅作用于目标元数据）
+    relabel_configs:
+      # 重写 instance 标签为可读名称，替代默认的 IP:端口
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: prometheus-local
+
+    # 抓取后、存储前：指标过滤与标签处理（核心降噪手段）
+    metric_relabel_configs:
+      # 白名单模式：只保留核心自监控指标，其余全部丢弃，减少无效时序
+      - source_labels: [__name__]
+        regex: 'prometheus_.*|up|scrape_.*|process_.*|go_.*'
+        action: keep
+
+  # ---------- 2. llm-agent 业务应用 ----------
+  - job_name: llm-agent
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['app:8000']
+        labels:
+          service: llm-agent
+          tier: api
+    # 核心业务单独配置更严格的超时与间隔
+    scrape_interval: 15s
+    scrape_timeout: 5s
+
+    # 指标端点基础认证（生产环境建议必开，FastAPI 侧配合加鉴权中间件）
+    #basic_auth:
+    #  username: metrics_reader
+    #  # 敏感密码通过环境变量注入，禁止硬编码到配置文件
+    #  password: ${METRICS_BASIC_AUTH_PASSWORD}
+
+    relabel_configs:
+      # 统一 instance 命名，便于多实例扩展
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: llm-agent-api-01
+
+    metric_relabel_configs:
+      # 丢弃带高基数标签的指标（如用户ID、请求ID，防止时序爆炸）
+      - source_labels: [__name__, user_id]
+        regex: '.+;.+'
+        action: drop
+      # 保留核心业务、HTTP、进程运行时指标
+      - source_labels: [__name__]
+        regex: 'http_.*|llm_.*|vector_.*|process_.*|up|scrape_.*'
+        action: keep
+
+  # ---------- 3. node-exporter 主机监控 ----------
+  - job_name: node-exporter
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels:
+          service: node-exporter
+    scrape_interval: 15s
+
+    relabel_configs:
+      # 用主机名替代 IP:端口 作为实例标识
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: docker-host-01
+
+    # 指标白名单：只保留核心主机资源指标，大幅削减时序数量
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        # 注意：regex 必须写成单行。YAML 块标量 "|" 会保留换行，
+        # 正则分支会变成以字面换行开头，导致除第一个分支外全部无法匹配
+        regex: 'node_cpu_.*|node_memory_.*|node_filesystem_.*|node_disk_.*|node_network_.*|node_load.*|node_filefd_.*|node_uname_info|scrape_.*'
+        action: keep
+
+  # ---------- 4. cadvisor 容器监控 ----------
+  - job_name: cadvisor
+    static_configs:
+      - targets: ['cadvisor:8080']
+        labels:
+          service: cadvisor
+    scrape_interval: 15s
+
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: docker-runtime-01
+
+    # cAdvisor 默认指标极多，必须做降噪，只保留容器核心资源指标
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        # 注意：regex 必须写成单行，原因同上
+        regex: 'container_cpu_.*|container_memory_.*|container_network_.*|container_blkio_.*|container_fs_.*|container_start_time_seconds|container_last_seen|scrape_.*'
+        action: keep
+      # 丢弃 pause 容器、无业务标识的基础设施容器指标
+      - source_labels: [container_label_com_docker_compose_service]
+        regex: '^$'
+        action: drop

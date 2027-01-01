@@ -1,0 +1,142 @@
+// ============================================================
+// Alloy 1.23 OTLP 接收 → 批处理 → Tempo 转发
+// 适用场景：单机或小规模生产，trace 经 Alloy 汇聚后发往 Tempo
+// ============================================================
+
+otelcol.receiver.otlp "default" {
+  // gRPC 接收端：默认监听 0.0.0.0:4317
+  // 生产环境若只允许内网访问，应改为具体内网 IP，而非 0.0.0.0
+  grpc {
+    endpoint = "0.0.0.0:4317"
+    // include_metadata = true  // 需要传递租户/认证元数据时开启
+  }
+
+  // HTTP 接收端：默认监听 0.0.0.0:4318
+  // 若所有客户端都走 gRPC，可移除整个 http 块以减少暴露面
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+
+  output {
+    traces = [otelcol.processor.batch.default.input]
+  }
+}
+
+otelcol.processor.batch "default" {
+  // 触发发送的 span 数量阈值（默认 2000）
+  // 达到此数量即发送，不等待 timeout
+  send_batch_size = 2000
+
+  // 单批最大 span 数（默认 3000）
+  // 防止突发流量产生超大请求，超出部分顺延到下一批
+  send_batch_max_size = 3000
+
+  // 最长等待时间（默认 200ms）
+  // 即使未达到 send_batch_size，超时后也会发送
+  timeout = "200ms"
+
+  output {
+    traces = [otelcol.exporter.otlp.tempo.input]
+  }
+}
+
+otelcol.exporter.otlp "tempo" {
+  client {
+    // Tempo 的 OTLP gRPC 端点
+    // 注意：这是 Tempo 的 distributor 接收端口（4317），不是查询端口（3200）
+    endpoint = "tempo:4317"
+
+    // 内网通信，跳过 TLS 验证
+    // 生产环境若 Tempo 启用了 TLS，应移除 insecure 并配置 ca_pem
+    tls {
+      insecure = true
+    }
+  }
+}
+
+// ============ Logs: Docker containers -> Alloy -> Loki ============
+// 模块：Docker 服务发现
+// 作用：连接 Docker，自动发现容器，筛选出属于 llm-agent 项目的容器
+discovery.docker "containers" {
+  // Docker 通信套接字，Alloy 通过它拿到容器元信息
+  host = "unix:///var/run/docker.sock"
+  // 每 15 秒刷新一次容器列表，新增/销毁容器自动感知
+  refresh_interval = "15s"
+
+  // 过滤规则：只保留带指定 compose 项目标签的容器
+  filter {
+    name = "label"
+    // compose 会自动给容器打上 com.docker.compose.project 标签
+    values = ["com.docker.compose.project=llm-agent"]
+  }
+}
+
+// 模块：标签重定义（relabel）
+// 作用：从 Docker 自带的元标签里提取信息，改成我们方便查询的标签
+discovery.relabel "docker_logs" {
+  targets = []
+
+  rule {
+    // 来源：docker 元标签，对应 compose 里 service 名称（app / prometheus / loki 等）
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    // 输出新标签 service，后面查询日志可以用 service="app" 过滤
+    target_label  = "service"
+  }
+
+  rule {
+    // 来源：容器原始名称，格式一般是 /llm-agent-app-1
+    source_labels = ["__meta_docker_container_name"]
+    // 正则：去掉最前面的斜杠，保存干净的容器名
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+// 模块：游标键降噪
+// 原因：loki.source.docker 的游标键 = (容器ID, 完整标签串)，其中 __address__、
+// __meta_docker_network_ip 会随 Docker 重启变化，导致旧游标失配、日志被从头重放
+discovery.relabel "docker_targets" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    action = "labeldrop"
+    regex  = "__address__|__meta_docker_network_ip"
+  }
+}
+
+// 模块：Loki 日志源，读取容器 stdout / stderr
+// 作用：真正采集容器控制台输出日志，应用上面的标签规则，转发到写入器
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  // 使用上面 discovery 发现出来的容器列表作为采集目标
+  targets       = discovery.relabel.docker_targets.output
+  // 应用前面写好的 relabel 标签规则
+  relabel_rules = discovery.relabel.docker_logs.rules
+  // 采集完成后，日志转发给 loki.write.local 的接收端
+  forward_to    = [loki.process.filter_noise.receiver]
+}
+
+loki.process "filter_noise" {
+  forward_to = [loki.write.local.receiver]
+
+  stage.match {
+    selector = "{service=\"tempo\"} |= \"no jobs found\""
+    action = "drop"
+    drop_counter_reason = "tempo_idle_scheduler"
+  }
+
+  stage.match {
+    selector = "{service=\"nginx\"} |= \"SIGCHLD\" or \"unknown process\""
+    action = "drop"
+    drop_counter_reason = "nginx_healthcheck_notice"
+  }
+}
+
+// 模块：Loki 写入客户端
+// 作用：把收到的日志，通过 HTTP push 接口发给 Loki 服务
+loki.write "local" {
+  endpoint {
+    // 服务名 loki 在 compose 网络内可解析；路径和 loki 配置 path_prefix: /loki 匹配
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

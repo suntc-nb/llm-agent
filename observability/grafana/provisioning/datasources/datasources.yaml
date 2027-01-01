@@ -1,0 +1,47 @@
+apiVersion: 1
+
+# 数据源配置，Grafana 启动时自动注册这三个数据源：Prometheus、Loki、Tempo
+datasources:
+  - name: Prometheus
+    uid: prometheus        # 唯一标识，其他地方引用这个数据源靠 uid，不要随便改
+    type: prometheus       # 数据源类型：指标库
+    access: proxy          # 访问模式：由 Grafana 后端代理去请求 prometheus，不是浏览器直接访问
+    url: http://prometheus:9090  # compose 网络内，prometheus 服务名 + 端口
+    isDefault: true        # 设置为默认数据源，新建面板默认选它
+    jsonData:
+      httpMethod: POST     # 使用 POST 发送查询，适合复杂查询，避免 GET 超长 url
+      timeInterval: 15s    # 最小时间步长，和你 prometheus scrape_interval 保持一致
+
+  - name: Loki
+    uid: loki
+    type: loki             # 数据源类型：日志库
+    access: proxy
+    url: http://loki:3100  # Loki 服务地址（你 loki 配置带 path_prefix=/loki，Grafana 内部会自动处理）
+    jsonData:
+      maxLines: 1000       # 单次查询最多返回 1000 条日志，防止返回量太大卡顿
+      derivedFields:       # 派生字段：从日志内容里提取内容，生成可点击跳转链接
+        - name: TraceID
+          # 正则匹配日志里 "trace_id": "xxxxxxxx"，捕获 32 位十六进制 trace id
+          matcherRegex: '"trace_id":\s*"([0-9a-f]{32})"'
+          matcherType: regex
+          datasourceUid: tempo  # 跳转目标数据源是 Tempo
+          url: '$${__value.raw}' # 把捕获到的 trace id 传给 Tempo 打开链路
+          urlDisplayLabel: '查看 Trace' # 按钮文字
+
+  - name: Tempo
+    uid: tempo
+    type: tempo            # 数据源类型：链路追踪
+    access: proxy
+    url: http://tempo:3200 # Tempo 的 http 端口，就是前面配置的 3200
+    jsonData:
+      tracesToLogsV2:      # 【链路 → 日志】联动：在 Tempo 页面一键跳转到对应日志
+        datasourceUid: loki
+        spanStartTimeShift: '-5m'  # 日志时间可能略有偏移，查询范围往前多查 5 分钟
+        spanEndTimeShift: '5m'     # 往后多查 5 分钟
+        filterByTraceID: false     # 不自动用 trace_id 过滤（因为下面自定义 query 了）
+        filterBySpanID: false
+        customQuery: true          # 开启自定义 Loki 查询语句
+        # 固定只查 service="app" 的日志，用 traceId 匹配
+        query: '{service="app"} |= "$${__trace.traceId}"'
+      lokiSearch:
+        datasourceUid: loki        # 允许在 Tempo 里直接调用 Loki 搜索

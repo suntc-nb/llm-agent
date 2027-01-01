@@ -3,12 +3,19 @@ import logging
 import logging.config
 import sys
 
-# import sys
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace import format_span_id, format_trace_id
 
 from llm_app.core import logging as logging_module
 from llm_app.core.context import reset_request_id, set_request_id
-from llm_app.core.logging import JsonFormatter, RequestIdFilter, SensitiveDataFilter, setup_logging
+from llm_app.core.logging import (
+    JsonFormatter,
+    RequestIdFilter,
+    SensitiveDataFilter,
+    TraceContextFilter,
+    setup_logging,
+)
 from llm_app.core.redaction import MASK
 
 
@@ -146,15 +153,6 @@ def test_setup_logging_console_only(captured_config) -> None:
     setup_logging(settings)
     config = captured_config[0]
 
-    # TODO: version=1 / disable_existing_loggers=False
-    # TODO: root.level='DEBUG'，handlers=['console']
-    # TODO: console.formatter='text'，filters=['request_id']
-    # TODO: 'file' 不在 handlers 里
-    # TODO: uvicorn.access 的 level 是 'WARNING'
-    # TODO: text formatter 的 format 包含 '%(request_id)s'
-
-    # print(config)
-
     assert config.get('version', '') == 1
     # 先确认 key 存在，再确认值是 False
     assert 'disable_existing_loggers' in config
@@ -162,10 +160,11 @@ def test_setup_logging_console_only(captured_config) -> None:
     assert config['root']['level'] == 'DEBUG'
     assert config['root']['handlers'] == ['console']
     assert config['handlers']['console']['formatter'] == 'text'
-    assert config['handlers']['console']['filters'] == ['request_id', 'sensitive']
+    assert config['handlers']['console']['filters'] == ['request_id', 'trace_context', 'sensitive']
     assert 'file' not in config['handlers']
     assert config['loggers']['uvicorn.access']['level'] == 'WARNING'
     assert '%(request_id)s' in config['formatters']['text']['format']
+    assert 'trace_context' in config['filters']
 
 
 # 测试 5：文件轮转 + 自动建目录
@@ -270,7 +269,7 @@ def test_setup_logging_enables_redaction_by_default(captured_config) -> None:
     handlers = captured_config[0]['handlers']
     # TODO: console['filters'] == ['request_id', 'sensitive']
 
-    assert handlers['console']['filters'] == ['request_id', 'sensitive']
+    assert handlers['console']['filters'] == ['request_id', 'trace_context', 'sensitive']
 
 
 def test_setup_logging_can_disable_redaction(captured_config) -> None:
@@ -280,5 +279,55 @@ def test_setup_logging_can_disable_redaction(captured_config) -> None:
     # TODO: console['filters'] == ['request_id']
     # TODO: 'sensitive' 仍存在于 config['filters'] 中（只是没挂到 handler）
 
-    assert handlers['console']['filters'] == ['request_id']
+    assert handlers['console']['filters'] == ['request_id', 'trace_context']
     assert 'sensitive' in captured_config[0]['filters']
+
+
+def test_trace_context_filter_defaults_without_span() -> None:
+    """没有激活 span 时 trace_id 和 span_id 都回落为 '-'。"""
+    record = make_record()
+
+    assert TraceContextFilter().filter(record) is True
+    assert record.trace_id == '-'  # pyright: ignore[reportAttributeAccessIssue]
+    assert record.span_id == '-'  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_trace_context_filter_uses_active_span() -> None:
+    """激活 span 时注入与 span 一致的 trace_id 和 span_id。"""
+    provider = TracerProvider()
+    tracer = provider.get_tracer('test')
+    try:
+        with tracer.start_as_current_span('demo') as span:
+            record = make_record()
+            TraceContextFilter().filter(record)
+            ctx = span.get_span_context()
+
+            assert record.trace_id == format_trace_id(ctx.trace_id)  # pyright: ignore[reportAttributeAccessIssue]
+            assert record.span_id == format_span_id(ctx.span_id)  # pyright: ignore[reportAttributeAccessIssue]
+    finally:
+        provider.shutdown()
+
+
+def test_trace_context_filter_does_not_overwrite_explicit_values() -> None:
+    """显式传入的 trace_id / span_id 不应被过滤器覆盖。"""
+    record = make_record(trace_id='explicit', span_id='explicit-span')
+
+    TraceContextFilter().filter(record)
+
+    assert record.trace_id == 'explicit'  # pyright: ignore[reportAttributeAccessIssue]
+    assert record.span_id == 'explicit-span'  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_json_formatter_includes_trace_fields() -> None:
+    """JSON 日志包含 trace_id 和 span_id，未经过 filter 时默认为 '-'。"""
+    record = make_record(trace_id='a' * 32, span_id='b' * 16)
+    payload = json.loads(JsonFormatter().format(record))
+
+    assert payload['trace_id'] == 'a' * 32
+    assert payload['span_id'] == 'b' * 16
+
+    plain_record = make_record()
+    plain_payload = json.loads(JsonFormatter().format(plain_record))
+
+    assert plain_payload['trace_id'] == '-'
+    assert plain_payload['span_id'] == '-'
