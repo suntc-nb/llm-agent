@@ -16,21 +16,21 @@ global:
 
 # ===================== 规则文件加载 =====================
 # 告警规则 + 记录规则，支持通配符，建议按业务/组件拆分文件管理
-#rule_files:
-#  - "rules/alert_rules/*.yml"   # 告警规则目录
+rule_files:
+  - /etc/prometheus/rules/alert_rules/alerts.yaml   # 告警规则目录
 #  - "rules/record_rules/*.yml"  # 记录规则目录（指标预聚合，提升查询性能）
 
 # ===================== 对接 Alertmanager 告警中心 =====================
-#alerting:
-#  alertmanagers:
-#   - static_configs:
-#        - targets:
-#            - alertmanager:9093  # Docker Compose 服务名，高可用可配多个
-#      # 单次告警发送超时
-#      timeout: 10s
-#      # 传输协议，生产建议升级为 https
-#      scheme: http
-#      # Alertmanager 基础认证（开启鉴权后配置）
+alerting:
+  alertmanagers:
+   - static_configs:
+        - targets:
+            - alertmanager:9093  # Docker Compose 服务名，高可用可配多个
+      # 单次告警发送超时
+     timeout: 10s
+      # 传输协议，生产建议升级为 https
+     scheme: http
+      # Alertmanager 基础认证（开启鉴权后配置）
 #      # basic_auth:
 #      #   username: alert_admin
 #      #   password: ${ALERTMANAGER_PASSWORD}

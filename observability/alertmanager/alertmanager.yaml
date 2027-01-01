@@ -1,0 +1,29 @@
+global:
+  # 解析标签外部服务地址的超时（告警路由里的标签解析，一般保持默认即可）
+  resolve_timeout: 5m
+  # SMTP 服务器地址：这里用 Mailpit，是本地邮件测试工具
+  smtp_smarthost: 'mailpit:1025'
+  # 发件人邮箱
+  smtp_from: 'alertmanager@llm-agent.local'
+  # 不开启 TLS，Mailpit 本地测试默认不需要加密
+  smtp_require_tls: false
+
+route:
+  # 告警分组：相同 alertname + 相同 severity 的告警合并成一条通知
+  group_by: ['alertname', 'severity']
+  # 第一次收到一组告警后，先等 10s，收集同组其他告警再一起发，避免轰炸
+  group_wait: 10s
+  # 同一组告警，上一轮通知发完之后，间隔多久才会再次发送这一组的新告警
+  group_interval: 1m
+  # 同一个告警持续未恢复，多久重复推送一次
+  repeat_interval: 4h
+  # 默认路由，全部告警都发给这个接收者
+  receiver: 'mailpit'
+
+receivers:
+  - name: 'mailpit'
+    email_configs:
+      # 收件邮箱
+      - to: 'ops@llm-agent.local'
+        # 告警恢复（resolved）的时候，也发一条“已恢复”邮件
+        send_resolved: true
