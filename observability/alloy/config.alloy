@@ -92,16 +92,44 @@ discovery.relabel "docker_logs" {
   }
 }
 
+// 模块：游标键降噪
+// 原因：loki.source.docker 的游标键 = (容器ID, 完整标签串)，其中 __address__、
+// __meta_docker_network_ip 会随 Docker 重启变化，导致旧游标失配、日志被从头重放
+discovery.relabel "docker_targets" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    action = "labeldrop"
+    regex  = "__address__|__meta_docker_network_ip"
+  }
+}
+
 // 模块：Loki 日志源，读取容器 stdout / stderr
 // 作用：真正采集容器控制台输出日志，应用上面的标签规则，转发到写入器
 loki.source.docker "containers" {
   host          = "unix:///var/run/docker.sock"
   // 使用上面 discovery 发现出来的容器列表作为采集目标
-  targets       = discovery.docker.containers.targets
+  targets       = discovery.relabel.docker_targets.output
   // 应用前面写好的 relabel 标签规则
   relabel_rules = discovery.relabel.docker_logs.rules
   // 采集完成后，日志转发给 loki.write.local 的接收端
-  forward_to    = [loki.write.local.receiver]
+  forward_to    = [loki.process.filter_noise.receiver]
+}
+
+loki.process "filter_noise" {
+  forward_to = [loki.write.local.receiver]
+
+  stage.match {
+    selector = "{service=\"tempo\"} |= \"no jobs found\""
+    action = "drop"
+    drop_counter_reason = "tempo_idle_scheduler"
+  }
+
+  stage.match {
+    selector = "{service=\"nginx\"} |= \"SIGCHLD\" or \"unknown process\""
+    action = "drop"
+    drop_counter_reason = "nginx_healthcheck_notice"
+  }
 }
 
 // 模块：Loki 写入客户端

@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 _HEADER = b'x-request-id'
 _VALID_ID = re.compile(r'^[A-Za-z0-9._-]{8,64}$')
+_QUIET_PATHS = frozenset({'/api/health', '/metrics'})
 
 
 class RequestContextMiddleware:
@@ -44,7 +45,9 @@ class RequestContextMiddleware:
         finally:
             latency = time.perf_counter() - started
             latency_ms = round(latency * 1000, 2)
-            logger.info(
+            level = logging.DEBUG if scope.get('path') in _QUIET_PATHS else logging.INFO
+            logger.log(
+                level,
                 '%s %s -> %d %.2fms',
                 scope.get('method'),
                 scope.get('path'),
