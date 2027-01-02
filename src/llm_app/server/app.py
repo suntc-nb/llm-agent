@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -14,7 +14,7 @@ import httpx
 from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
@@ -22,8 +22,9 @@ from opentelemetry.instrumentation.redis import RedisInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 from prometheus_client import CONTENT_TYPE_LATEST
 from pydantic import BaseModel
+from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import exists, select
+from sqlalchemy import exists, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -46,7 +47,7 @@ from llm_app.core.tracing import setup_tracing
 from llm_app.models import models
 from llm_app.schemas import schemas
 from llm_app.server.auth import create_access_token, encode_pwd, get_current_user, verify_pwd
-from llm_app.server.dependencies import get_http_client, get_session_store
+from llm_app.server.dependencies import get_http_client, get_redis, get_session_store
 from llm_app.server.exception_handlers import (
     app_error_handler,
     http_exception_handler,
@@ -115,7 +116,7 @@ if tracer_provider is not None:
     FastAPIInstrumentor.instrument_app(
         app,
         tracer_provider=tracer_provider,
-        excluded_urls='/metrics,/api/health',
+        excluded_urls='/metrics,/api/health,/api/health/ready',
         exclude_spans=['send', 'receive'],
     )
     # 添加httpx客户端埋点
@@ -170,6 +171,65 @@ user_map_id: dict[str, LoginInfo] = {}
 
 
 # 常量定义
+READINESS_TIMEOUT_SECONDS = 2.0
+
+
+async def _check_database(
+    db: AsyncSession,
+    *,
+    timeout: float = READINESS_TIMEOUT_SECONDS,
+) -> bool:
+    """执行 SELECT 1 检查数据库可用性，失败返回 False。
+
+    Args:
+        db (AsyncSession): 全局的数据库连接会话
+
+    Raises:
+        SQLAlchemyError: SQLAlchemy 框架抛出的异常（ORM、Core、连接池、驱动包装异常）
+        OSError: 系统错误
+        TimeoutError: 超时错误
+
+    Returns:
+        bool: 数据库可用性结果
+
+    """
+    try:
+        await asyncio.wait_for(
+            db.execute(text('SELECT 1')),
+            timeout=timeout,
+        )
+    except (SQLAlchemyError, OSError, TimeoutError) as exc:
+        logger.warning(
+            '数据库就绪检查失败:%s',
+            type(exc).__name__,
+        )
+        return False
+    return True
+
+
+async def _check_redis(
+    redis: Redis,
+    *,
+    timeout: float = READINESS_TIMEOUT_SECONDS,
+) -> bool:
+    """执行 PING 检查 Redis 可用性。
+
+    Args:
+        redis (Redis): Redis 异步客户端。
+        timeout (float): 单次检查超时时间，单位为秒。
+
+    Returns:
+        bool: Redis 可用时为 True，否则为 False。
+    """
+    try:
+        await asyncio.wait_for(
+            redis.ping(),
+            timeout=timeout,
+        )
+    except (RedisError, OSError, TimeoutError) as exc:
+        logger.warning('Redis 就绪检查失败:%s', type(exc).__name__)
+        return False
+    return True
 
 
 @app.get('/api/health')
@@ -182,8 +242,38 @@ def health_check() -> dict:
     return {
         'status': 'ok',
         'message': 'server is running!',
-        'now': datetime.now(),
+        'now': datetime.now(UTC).isoformat(),
     }
+
+
+@app.get('/api/health/ready', include_in_schema=False)
+async def readiness_check(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> JSONResponse:
+    db_ok, redis_ok = await asyncio.gather(_check_database(db), _check_redis(redis))
+
+    checks = {
+        'database': 'ok' if db_ok else 'unavailable',
+        'redis': 'ok' if redis_ok else 'unavailable',
+    }
+
+    ready = db_ok and redis_ok
+
+    if not ready:
+        logger.warning(
+            '就绪检查未通过:%s',
+            checks,
+            extra={'error_code': 'READINESS_CHECK_FAILED', 'checks': checks},
+        )
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={
+            'status': 'ok' if ready else 'unavailable',
+            'checks': checks,
+            'now': datetime.now(UTC).isoformat(),
+        },
+    )
 
 
 @app.get('/api/debug/users')

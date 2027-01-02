@@ -34,6 +34,7 @@
 | `MISSING_CREDENTIALS` | 401 | `MissingCredentialsError` | WARNING |
 | `INVALID_TOKEN` | 401 | `InvalidTokenError` | WARNING |
 | `TOKEN_EXPIRED` | 401 | `TokenExpiredError` | WARNING |
+| `READINESS_CHECK_FAILED` | WARNING | 就绪检查中数据库或 Redis 不可用 |
 
 ## 框架与基础设施错误码
 
