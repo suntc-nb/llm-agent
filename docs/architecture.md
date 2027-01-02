@@ -80,5 +80,6 @@ flowchart LR
 | 部署 | Nginx（自签 TLS）+ Docker Compose（已完成） |
 | CI/CD | CI（GitHub Actions：lint/type/test/docker build）已完成；SSH 自动部署待 Phase 8 |
 | 可观测性 | Prometheus + Loki + Tempo + Grafana + Alloy + Alertmanager + node_exporter + cAdvisor（已完成） |
+| 运维文档 | 备份与恢复策略、发布/回滚与故障运行手册已文档化；自动化备份与 VM 实施待 VM 就绪 |
 
 相关决策见 [docs/adr/](adr/README.md)。

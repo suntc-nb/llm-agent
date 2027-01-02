@@ -200,6 +200,8 @@ Prometheus 按 `observability/prometheus/rules/alert_rules/alerts.yaml` 评估�
 - [环境变量](docs/environment.md)
 - [本地开发环境](docs/dev-setup.md)
 - [可观测性](docs/observability.md)
+- [备份与恢复策略](docs/backup-and-restore.md)
+- [运行手册](docs/runbook.md)
 
 ## 路线图
 
@@ -224,5 +226,5 @@ Prometheus 按 `observability/prometheus/rules/alert_rules/alerts.yaml` 评估�
 - **前端未做工程化**：原生 JS，无构建流程与组件拆分。
 - **测试以单元测试为主**：集成测试与端到端测试尚未覆盖。
 - **告警通知渠道仅本地演练**：当前通过 Mailpit 接收告警邮件，生产环境需要接入真实邮箱或 Webhook，并按真实流量校准阈值。
-- **本地存储无高可用**：Prometheus、Loki、Tempo 数据保存在单机命名卷，依赖 Phase 9 的备份方案。
+- **本地存储无高可用**：备份与恢复、发布回滚和故障处理已写入文档（[备份与恢复策略](docs/backup-and-restore.md)、[运行手册](docs/runbook.md)），但定时自动备份、异地存储和自动回滚尚未在 VM 上落地。
 - **单实例部署**：当前运行单个 app 实例，Nginx 与自签 TLS 已接入；多实例与自动扩缩容留待后续。
